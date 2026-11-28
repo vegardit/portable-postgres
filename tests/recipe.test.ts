@@ -25,8 +25,8 @@ const captures = (text: string, pattern: RegExp) =>
 const sourceIds = Object.keys(extensionNames).sort();
 const names = [...Object.values(extensionNames), ...contribExtensions].sort();
 
-it("the Linux recipe builds every extension source", async () => {
-  const script = await read("binaries/linux/build.sh");
+it.each(["linux", "macos"])("the %s recipe builds every extension source", async platform => {
+  const script = await read(`binaries/${platform}/build.sh`);
   const built = new Set(captures(script, /\$source_root\/(\w+)/g));
   for (const loop of captures(script, /^for extension in ([\w ]+); do$/gm)) {
     for (const id of loop.split(" ")) built.add(id);
