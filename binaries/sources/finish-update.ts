@@ -1,0 +1,284 @@
+/*
+ * SPDX-FileCopyrightText: © Vegard IT GmbH (https://vegardit.com)
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/** Handles completed updater Builds using main-branch tooling and a lease on the tested PR head. */
+import { appendFile, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import * as z from "zod";
+import { parseReview, reviewFiles } from "../artifact/review.ts";
+import { artifactTargets } from "../artifact/runtime-layout.ts";
+import { readOptionalText } from "../files.ts";
+import { repositoryPath, root } from "../paths.ts";
+import { capture } from "../process.ts";
+import { releaseAt, revisionPins } from "./git-pins.ts";
+import { formatUpdateSummary, pinChanges } from "./update.ts";
+import { nativeReleaseTag } from "./version.ts";
+import {
+  inspectUpdateBranch,
+  publishReviewFiles,
+  refreshUpdateBranch,
+  updateBranchTip,
+} from "./update-branch.ts";
+
+type Job = { name: string; conclusion: string; steps: Array<{ name: string; conclusion: string }> };
+
+export function nativeResult(jobs: readonly Job[]): "green" | "review" | undefined {
+  const job = (name: string): Job | undefined => jobs.find(item => item.name === name);
+  const reviewed = (item: Job | undefined, stepName: string): boolean =>
+    item?.conclusion === "failure"
+    && item.steps.some(step => step.name === stepName && step.conclusion === "failure")
+    && item.steps.every(step =>
+      step.name === stepName || ["success", "skipped"].includes(step.conclusion)
+    );
+  const compare = job("Compare targets");
+  let failed = reviewed(compare, "Check: tracked source reviews");
+  if ((!failed && compare?.conclusion !== "success")
+    || job("Select native checks")?.conclusion !== "success") return undefined;
+  for (const target of artifactTargets) {
+    const item = job("Build (" + target + ")");
+    if (item?.conclusion === "success"
+      && item.steps.some(step =>
+        step.name === "Check: release review" && step.conclusion === "success"
+      )) continue;
+    if (!reviewed(item, "Check: release review")) return undefined;
+    failed = true;
+  }
+  if (job("Native release readiness")?.conclusion !== (failed ? "failure" : "success")) {
+    return undefined;
+  }
+  if (jobs.some(item =>
+    !["success", "skipped"].includes(item.conclusion)
+    && !(failed
+      && (item.name === "Native release readiness" || item.name === "Compare targets"
+        || artifactTargets.some(t => item.name === "Build (" + t + ")")))
+  )) return undefined;
+  return failed ? "review" : "green";
+}
+
+type Pull = {
+  state: string;
+  draft: boolean;
+  body: string | null;
+  user: { login: string };
+  base: Ref;
+  head: Ref;
+};
+type Ref = { ref: string; sha: string; repo: { full_name: string } };
+const gh = (...args: string[]): string =>
+  capture("gh", args, { timeout: 120_000, maxBuffer: 16 * 1024 * 1024 }).trim();
+
+const commitSha = /^[a-f0-9]{40}$/;
+const githubId = z.int().positive();
+const repositoryIdentity = z.object({ id: githubId });
+const buildEvent = z.object({
+  repository: repositoryIdentity,
+  workflow_run: z.object({
+    head_sha: z.string().regex(commitSha),
+    pull_requests: z.array(z.looseObject({ base: z.looseObject({ repo: repositoryIdentity }) })),
+  }),
+});
+const pullAssociation = z.object({
+  number: githubId,
+  base: z.object({ ref: z.string() }),
+  head: z.object({ repo: repositoryIdentity, ref: z.string(), sha: z.string() }),
+});
+
+function testedRefs(
+  pr: { base: { ref: string }; head: { ref: string; sha: string } },
+  sha: string,
+): boolean {
+  return pr.base.ref === "main" && pr.head.ref === "dependencies/sources" && pr.head.sha === sha;
+}
+
+function testedPullNumber(input: unknown): number | undefined {
+  const event = buildEvent.safeParse(input);
+  if (!event.success) return undefined;
+  const { repository, workflow_run: run } = event.data;
+  // Only a local base can trigger this Build. Count all local PRs before testing their branch names.
+  const local = run.pull_requests.filter(pr => pr.base.repo.id === repository.id);
+  if (local.length !== 1) return undefined;
+  const pr = pullAssociation.safeParse(local[0]);
+  if (!pr.success || pr.data.head.repo.id !== repository.id || !testedRefs(pr.data, run.head_sha)) {
+    return undefined;
+  }
+  return pr.data.number;
+}
+
+/** Only the six tracked destinations are writable, regardless of what a Build artifact contains. */
+async function proposedReviews(directory: string): Promise<Map<string, string>> {
+  const files = new Map<string, string>();
+  for (const target of artifactTargets) {
+    const file = join(directory, target + ".json");
+    const text = await readOptionalText(file);
+    if (text === undefined) continue;
+    parseReview(text, file, target);
+    files.set(repositoryPath(reviewFiles[target]), file);
+  }
+  return files;
+}
+
+export async function finish(mode: string, repository: string = root): Promise<void> {
+  const {
+    GH_REPO: repo,
+    RUN_ID: runId,
+    GITHUB_EVENT_PATH: eventPath,
+    HEAD_SHA: head,
+    RUNNER_TEMP: temp,
+  } = process.env;
+  if (!repo || !temp || !runId || !/^\d+$/.test(runId) || !eventPath
+    || !head || !commitSha.test(head)) throw new Error("Missing tested PR identity");
+  // A later summary can target a refreshed head. Route every step using the original Build event.
+  const number = testedPullNumber(JSON.parse(await readFile(eventPath, "utf8")));
+  if (number === undefined) {
+    console.log(
+      "Skipping publication: the Build event does not identify a unique local updater PR.",
+    );
+    return;
+  }
+  const endpoint = "repos/" + repo;
+  const prUrl = endpoint + "/pulls/" + number;
+  const pull = (): Pull => JSON.parse(gh("api", prUrl)) as Pull;
+  const current = pull();
+  const matches = (pr: Pull): boolean =>
+    pr.state === "open" && !pr.draft && pr.head.repo.full_name === repo
+    && pr.base.repo.full_name === repo && testedRefs(pr, head);
+  if (!matches(current)) return;
+  const output = join(temp, "source-reviews");
+  const git = (...args: string[]): string => capture("git", ["-C", repository, ...args]).trim();
+  git("fetch", "--no-tags", "origin", current.base.sha);
+  if (inspectUpdateBranch(repository, current.base.sha, current.user.login) !== head) {
+    console.log(
+      "The updater branch changed or contains reviewer commits. Keeping that work intact.",
+    );
+    return;
+  }
+  const parent = git("rev-parse", head + "^");
+  if (mode === "prepare") {
+    const pages = JSON.parse(
+      gh("api", "--paginate", "--slurp",
+        endpoint + "/actions/runs/" + runId + "/jobs?per_page=100"),
+    ) as Array<{ jobs: Job[] }>;
+    const result = nativeResult(pages.flatMap(page => page.jobs));
+    if (!result || process.env["RUN_CONCLUSION"] !== (result === "green" ? "success" : "failure")) {
+      console.log("This Build did not complete all native checks through release review.");
+      return;
+    }
+    gh("run", "download", runId, "--name", "source-update-reviews", "--dir", output);
+    const [testedBase, testedHead] = (await readFile(join(output, "tested-parents.txt"), "utf8"))
+      .trim().split(/\s+/);
+    if (testedHead !== head || !testedBase || !commitSha.test(testedBase)) {
+      throw new Error("Unexpected Build parents");
+    }
+    let action = "refresh";
+    if (parent === current.base.sha && testedBase === parent) {
+      const updated = (await proposedReviews(output)).size > 0;
+      if (result === "review" && !updated) {
+        throw new Error("No review update explains the failed Build");
+      }
+      if (result === "green" && updated) {
+        throw new Error("Green Build unexpectedly contains a pending review update");
+      }
+      action = updated ? "reviews" : "merge";
+    }
+    await appendFile(process.env["GITHUB_OUTPUT"]!, "action=" + action + "\n");
+    return;
+  }
+  if (current.user.login !== process.env["APP_SLUG"] + "[bot]") return;
+  const release = releaseAt(repository, head);
+  const expectedSummary = (): string =>
+    formatUpdateSummary(release.version,
+      pinChanges(revisionPins(repository, parent), release.pins));
+  const matchesBody = (pr: Pull, expected: string): boolean =>
+    pr.body?.replaceAll("\r\n", "\n").trimEnd() === expected.trimEnd();
+  if (mode === "summary") {
+    let expected = expectedSummary();
+    const noUpdateBase = process.env["NO_UPDATE_BASE"];
+    if (noUpdateBase) {
+      if (!commitSha.test(noUpdateBase)) throw new Error("Invalid refresh base");
+      // A withdrawn upstream version can also leave no update. Only describe the observed lookup.
+      expected += "\nNo newer upstream pins were found at base `" + noUpdateBase
+        + "` while refreshing PR head `" + head + "`. Review this proposal before closing it.\n";
+    }
+    const latest = pull();
+    if (matches(latest) && !matchesBody(latest, expected)) {
+      const path = join(temp, "tested-source-update.md");
+      await writeFile(path, expected);
+      gh("api", "--method", "PATCH", prUrl, "--field", "body=@" + path, "--silent");
+    }
+    return;
+  }
+  if (mode === "refresh") {
+    const base = git("rev-parse", "HEAD");
+    if (base !== process.env["REFRESH_BASE"]) throw new Error("Unexpected refresh checkout");
+    const summary = join(temp, "stale-source-update.md");
+    if (!await readOptionalText(summary)) {
+      await appendFile(process.env["GITHUB_OUTPUT"]!, "no_update_base=" + base + "\n");
+      return;
+    }
+    if (!refreshUpdateBranch(repository, "refs/heads/main", repo.split("/")[0]!, current.user.login,
+      head)) return;
+    const published = updateBranchTip(repository);
+    // Refresh can retain the tested tip or lose it to another writer after pushing.
+    if (published === head || published === git("rev-parse", "HEAD")) {
+      await appendFile(process.env["GITHUB_OUTPUT"]!, "summary_head=" + published + "\n");
+    }
+    return;
+  }
+  if (mode !== "publish") throw new Error("Unknown updater mode");
+  const refresh = async (base: string): Promise<void> => {
+    // The workflow installs this base commit's tools before executing its updater.
+    git("fetch", "--tags", "origin", base);
+    git("checkout", "--detach", base);
+    await appendFile(process.env["GITHUB_OUTPUT"]!, "refresh_base=" + base + "\n");
+  };
+  const action = process.env["UPDATE_ACTION"];
+  if (current.base.sha !== parent || action === "refresh") return refresh(current.base.sha);
+  if (action === "reviews") {
+    const files = await proposedReviews(output);
+    const latest = pull();
+    if (!matches(latest)) return;
+    if (latest.base.sha !== parent) return refresh(latest.base.sha);
+    publishReviewFiles(repository, parent, head, current.user.login, files);
+    return;
+  }
+  if (action !== "merge") throw new Error("Unexpected updater action");
+  // Release may have tagged the old pins without moving main. Both jobs hold the native-release lock here.
+  if (git("ls-remote", "--refs", "origin", "refs/tags/" + nativeReleaseTag(release.version))) {
+    return refresh(current.base.sha);
+  }
+  const beforeMerge = pull();
+  if (!matches(beforeMerge)) return;
+  if (beforeMerge.base.sha !== parent) return refresh(beforeMerge.base.sha);
+  if (!matchesBody(beforeMerge, expectedSummary())) {
+    throw new Error("Refresh the PR description for the tested head before merging.");
+  }
+  // The merge API binds only the head SHA, so a push to main after the check above would merge the tested
+  // head onto an untested base. Pushing the head itself lands exactly the tested tree. A fast-forward alone
+  // would also accept a main rewound to an older commit and restore what was removed, so the lease requires
+  // main to be the tested parent. The branch lease keeps the head check the merge API made: a newer
+  // reviewer commit stays on its PR. Git skips the up-to-date branch ref, so that lease is checked against
+  // the refs advertised when the push connects. Either lease failing rejects both refs.
+  try {
+    git("push", "--atomic", "--force-with-lease=refs/heads/main:" + parent,
+      "--force-with-lease=refs/heads/dependencies/sources:" + head, "origin",
+      head + ":refs/heads/main", head + ":refs/heads/dependencies/sources");
+  } catch (error) {
+    const latest = pull();
+    if (!matches(latest)) return;
+    if (latest.base.sha === parent) throw error;
+    await refresh(latest.base.sha);
+    return;
+  }
+  // GitHub may already have marked the PR merged. Check immediately, then after each wait
+  // so a reviewer push during the final wait keeps the PR open.
+  for (let poll = 0; poll <= 12; poll++) {
+    if (poll > 0) await new Promise(resolve => setTimeout(resolve, 5000));
+    const pr = pull();
+    if (pr.state !== "open" || !testedRefs(pr, head)) return;
+  }
+  gh("api", "--method", "PATCH", prUrl, "-f", "state=closed", "--silent");
+}
+
+if (import.meta.main) await finish(process.argv[2] ?? "");

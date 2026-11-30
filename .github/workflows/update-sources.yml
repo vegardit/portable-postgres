@@ -33,30 +33,21 @@ jobs:
       # It also selects this repository for `gh pr list` and `gh pr create`, including on forks.
       GH_REPO: ${{ github.repository }}
     concurrency:
-      group: update-sources
-      cancel-in-progress: false
+      group: native-release
+      queue: max
 
     steps:
       - name: Git Checkout
         # https://github.com/actions/checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # A queued run needs the current base and release tags when calculating its revision.
+          ref: ${{ github.ref }}
           persist-credentials: false
           # The revision uses release tags, and the updater compares the PR's history with its base.
           fetch-depth: 0
 
-      - name: "Install: Node.js"
-        # https://github.com/actions/setup-node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: "package.json"
-
-      - name: "Install: pnpm"
-        # https://github.com/pnpm/action-setup
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - name: "Install: Node.js dependencies"
-        run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/setup-updater
 
       - name: "Update: pinned sources"
         id: update
@@ -79,7 +70,7 @@ jobs:
         # https://github.com/actions/create-github-app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ vars.PR_UPDATER_APP_ID }}
+          client-id: ${{ vars.PR_UPDATER_CLIENT_ID }}
           private-key: ${{ secrets.PR_UPDATER_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
@@ -89,6 +80,7 @@ jobs:
         if: steps.update.outputs.changed
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
         run: |
           gh auth setup-git
           node binaries/sources/update-branch.ts

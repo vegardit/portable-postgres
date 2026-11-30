@@ -93,7 +93,6 @@ export async function updatePins(
     digest: (source: PinnedSource, url: string, version: string) => Promise<string>;
   },
 ): Promise<{ sources: PinnedSource[]; changes: PinChange[] }> {
-  const changes: PinChange[] = [];
   const updated: PinnedSource[] = [];
   for (const source of inputs) {
     const version = await lookup.newestVersion(source.upstream);
@@ -104,9 +103,8 @@ export async function updatePins(
     const url = archiveUrl(source.upstream, version);
     const sha256 = await lookup.digest(source, url, version);
     updated.push({ ...source, version, url, sha256 });
-    changes.push({ id: source.id, from: source.version, to: version });
   }
-  return { sources: updated, changes };
+  return { sources: updated, changes: pinChanges(inputs, updated) };
 }
 
 async function fetchText(url: string): Promise<string> {
@@ -212,6 +210,35 @@ export async function writeUpdate(
   await writeJson(paths.sources, update.sources);
 }
 
+/** The scheduled updater and the merge finalizer report the same version changes. */
+export function pinChanges(
+  previous: ReadonlyArray<Pick<PinnedSource, "id" | "version">>,
+  current: ReadonlyArray<Pick<PinnedSource, "id" | "version">>,
+): PinChange[] {
+  const versions = new Map(previous.map(pin => [pin.id, pin.version]));
+  return current.flatMap(pin => {
+    const from = versions.get(pin.id);
+    if (from === undefined) throw new Error("Unexpected source in update: " + pin.id);
+    return from === pin.version ? [] : [{ id: pin.id, from, to: pin.version }];
+  });
+}
+
+export function formatUpdateSummary(version: string, changes: readonly PinChange[]): string {
+  return [
+    `Updates the pinned sources for native release \`${version}\`.`,
+    "",
+    "| Source | From | To |",
+    "| ------ | ---- | -- |",
+    ...changes.map(change => `| ${change.id} | ${change.from} | ${change.to} |`),
+    "",
+    "The build checks that every target still compiles and passes the native tests.",
+    "Its job summary lists reopened license reviews and up to 20 notice signature changes per component.",
+    "For the bot's PR into main, the updater publishes supported review changes and merges after a successful native Build.",
+    "If source evidence is missing, the comparison job lists the affected pins and paths.",
+    "See the source assessment and manual review procedures in docs/maintaining.md and CONTRIBUTING.md.",
+  ].join("\n") + "\n";
+}
+
 async function updateCheckout(summaryPath: string | undefined): Promise<void> {
   const sourcesPath = pinFiles.sources;
   const revisionPath = pinFiles.revision;
@@ -240,21 +267,9 @@ async function updateCheckout(summaryPath: string | undefined): Promise<void> {
       { sources: sourcesPath, revision: revisionPath },
       { sources, revision: { ...revision, packagingRevision } },
     );
-    const version = sources.find(source => source.id === "postgresql")!.version;
-    const summary = [
-      `Updates the pinned sources for native release \`${version}-r${packagingRevision}\`.`,
-      "",
-      "| Source | From | To |",
-      "| ------ | ---- | -- |",
-      ...changes.map(change => `| ${change.id} | ${change.from} | ${change.to} |`),
-      "",
-      "The build checks that every target still compiles and passes the native tests.",
-      "Its job summary lists reopened license reviews and up to 20 notice signature changes per component.",
-      "Compare each uploaded review draft with the target's tracked review to see every change.",
-      "Check each updated source's release notes for bundled code that brings no new detected notice.",
-      "Update the target review files on this pull request and check the new evidence before merging.",
-      "See the license review instructions in CONTRIBUTING.md.",
-    ].join("\n") + "\n";
+    // The version module loads source pins. Import it only while this process owns the checkout lock.
+    const { versionForPins } = await import("./version.ts");
+    const summary = formatUpdateSummary(versionForPins(sources, packagingRevision), changes);
     console.log(summary);
     if (summaryPath) await writeFile(summaryPath, summary);
   }

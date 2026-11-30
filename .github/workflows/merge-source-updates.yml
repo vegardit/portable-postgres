@@ -1,0 +1,117 @@
+# SPDX-FileCopyrightText: © Vegard IT GmbH (https://vegardit.com)
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-ArtifactOfProjectHomePage: https://github.com/vegardit/portable-postgres
+#
+# Refreshes source review evidence and merges the native Build that verifies the resulting PR.
+name: Merge source updates
+
+on:
+  workflow_run:
+    workflows: [Build]
+    types: [completed]
+    branches: [dependencies/sources]
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: read
+
+jobs:
+  merge:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      contains(fromJSON('["success","failure"]'), github.event.workflow_run.conclusion) &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Serialize publication decisions with Release after the native builds have finished.
+    concurrency:
+      group: native-release
+      queue: max
+    env:
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      # Use the default branch's code and dependency lock. PR files and Build artifacts are data.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-updater
+
+      - name: Check the native Build and its proposed review files
+        id: review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          node binaries/sources/finish-update.ts prepare
+
+      - name: Create source updater token
+        if: steps.review.outputs.action
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.PR_UPDATER_CLIENT_ID }}
+          private-key: ${{ secrets.PR_UPDATER_APP_PRIVATE_KEY }}
+          permission-contents: write
+          # Closes the PR if GitHub does not mark it merged after the push to main.
+          permission-pull-requests: write
+
+      - name: Create token for the PR description
+        if: steps.review.outputs.action
+        id: description
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.PR_UPDATER_CLIENT_ID }}
+          private-key: ${{ secrets.PR_UPDATER_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-pull-requests: write
+
+      - name: Reconcile the tested PR description before merge
+        if: steps.review.outputs.action == 'merge'
+        env:
+          GH_TOKEN: ${{ steps.description.outputs.token }}
+          APP_SLUG: ${{ steps.description.outputs.app-slug }}
+        run: node binaries/sources/finish-update.ts summary
+
+      - name: Refresh or merge the tested updater PR
+        id: publish
+        if: steps.review.outputs.action
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          UPDATE_ACTION: ${{ steps.review.outputs.action }}
+        run: node binaries/sources/finish-update.ts publish
+
+      # A refresh checks out the selected main commit. Its toolchain and lockfile can differ.
+      - name: Install the refresh base's tools
+        if: steps.publish.outputs.refresh_base
+        uses: ./.github/actions/setup-updater
+
+      - name: Recalculate pins on the refresh base
+        if: steps.publish.outputs.refresh_base
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node binaries/sources/update.ts --summary "$RUNNER_TEMP/stale-source-update.md"
+
+      - name: Publish recalculated pins
+        id: refresh
+        if: steps.publish.outputs.refresh_base
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          REFRESH_BASE: ${{ steps.publish.outputs.refresh_base }}
+        run: node binaries/sources/finish-update.ts refresh
+
+      - name: Describe the refresh on the PR
+        if: steps.refresh.outputs.summary_head || steps.refresh.outputs.no_update_base
+        env:
+          GH_TOKEN: ${{ steps.description.outputs.token }}
+          APP_SLUG: ${{ steps.description.outputs.app-slug }}
+          HEAD_SHA: ${{ steps.refresh.outputs.summary_head || github.event.workflow_run.head_sha }}
+          NO_UPDATE_BASE: ${{ steps.refresh.outputs.no_update_base }}
+        run: node binaries/sources/finish-update.ts summary

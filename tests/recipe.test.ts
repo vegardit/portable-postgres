@@ -108,6 +108,20 @@ it("the native SQL proofs create and count every extension", async () => {
   expect(Number(coexistence![2])).toBe(names.length);
 });
 
+it.each([
+  ...["build", "docs", "merge-source-updates", "release", "update-sources"]
+    .map(name => ".github/workflows/" + name + ".yml"),
+  ".github/actions/setup-updater/action.yml",
+])(
+  "%s uses full commit IDs for hexadecimal action pins",
+  async path => {
+    const workflow = await read(path);
+    for (const match of workflow.matchAll(/^\s*(?:- )?uses:\s+([\w./-]+)@([a-f\d]+)(?=\s|$)/gim)) {
+      expect(match[2], match[1]).toHaveLength(40);
+    }
+  },
+);
+
 it("the native scope of a pull request compares the tested merge with its first parent", async () => {
   const workflow = await read(".github/workflows/build.yml");
   const scope = (/^ {6}- id: scope\r?\n[\s\S]*?(?=^ {2}#{5,})/m.exec(workflow))?.[0];
@@ -116,6 +130,36 @@ it("the native scope of a pull request compares the tested merge with its first 
   expect(scope).not.toContain("pull_request.base.sha");
   expect(scope).toContain("HEAD^2");
   expect(scope).toMatch(/git diff [^\n]*"?HEAD\^1"? HEAD /);
+});
+
+it("queue entry precedes the scheduled base snapshot and both publication writes", async () => {
+  for (const name of ["release", "merge-source-updates", "update-sources"]) {
+    const workflow = await read(".github/workflows/" + name + ".yml");
+    expect(workflow, name).toMatch(/concurrency:\s+group: native-release\s+queue: max/);
+  }
+  const scheduled = await read(".github/workflows/update-sources.yml");
+  expect(scheduled).toMatch(
+    /uses: actions\/checkout@[^\n]+\s+with:\s+(?:#[^\n]+\s+)*ref: \$\{\{ github\.ref \}\}/,
+  );
+});
+
+it("installs the selected refresh base's tools before starting its updater", async () => {
+  const setup = await read(".github/actions/setup-updater/action.yml");
+  expect(setup).toMatch(
+    /node-version-file: package\.json\s+- uses: pnpm\/action-setup@[^\n]+\s+- shell: bash\s+run: pnpm install --frozen-lockfile/,
+  );
+  const workflow = await read(".github/workflows/merge-source-updates.yml");
+  expect(workflow).toMatch(
+    /if: steps\.publish\.outputs\.refresh_base\s+uses: \.\/\.github\/actions\/setup-updater[\s\S]*?run: node binaries\/sources\/update\.ts --summary/,
+  );
+});
+
+it("triggers the finalizer on the updater branch and lets it select the Build's PR", async () => {
+  const workflow = await read(".github/workflows/merge-source-updates.yml");
+  const trigger = /^ {2}workflow_run:\r?\n((?: {4}[^\n]*\n)+)/m.exec(workflow)?.[1];
+  expect(trigger).toContain("branches: [dependencies/sources]");
+  expect(workflow).not.toContain("workflow_run.pull_requests[0]");
+  expect(workflow).toContain("node binaries/sources/finish-update.ts prepare");
 });
 
 it("merge queue branches build through merge_group only", async () => {

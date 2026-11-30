@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: © Vegard IT GmbH (https://vegardit.com)
+# SPDX-License-Identifier: Apache-2.0
+name: Set up the source updater
+description: Install the Node.js runtime, pnpm and dependencies selected by the current checkout.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version-file: package.json
+    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+    - shell: bash
+      run: pnpm install --frozen-lockfile

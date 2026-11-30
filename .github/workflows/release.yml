@@ -30,6 +30,10 @@ jobs:
   ###########################################################
   build:
     ###########################################################
+    # A reusable workflow can only request permissions its caller grants.
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/build.yml
 
   ###########################################################
@@ -43,7 +47,7 @@ jobs:
     timeout-minutes: 30
     concurrency:
       group: native-release
-      cancel-in-progress: false
+      queue: max
 
     permissions:
       contents: write # to create the tag and release
@@ -94,6 +98,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.prepare.outputs.tag }}
         run: |
+          # The build may have started before an updater merge using this packaging revision.
+          gh auth setup-git
+          git fetch --no-tags --depth=1 origin refs/heads/main
+          node binaries/sources/git-pins.ts
           # A published release is immutable; a correction needs the next packaging revision.
           if response=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" 2>&1); then
             echo "Tag $TAG already exists; increase the packaging revision." >&2

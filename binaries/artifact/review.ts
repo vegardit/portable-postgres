@@ -414,7 +414,7 @@ type ComponentDifference = {
   toolchain?: string;
 };
 
-function componentDifference(previous: Component, current: Component): ComponentDifference {
+export function componentDifference(previous: Component, current: Component): ComponentDifference {
   const scanned = current.noticeSignatures ?? [];
   const reviewed = previous.noticeSignatures ?? [];
   return {

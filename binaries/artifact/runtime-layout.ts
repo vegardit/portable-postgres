@@ -233,6 +233,18 @@ export function librarySource(path: string, target: ArtifactTarget): string | un
   return undefined;
 }
 
+/** Classifies Windows linker receipts by the source that built each image, independently of additional file credits. */
+export function windowsImageOwner(
+  pins: ReadonlyArray<{ id: string; version: string }>,
+): (path: string) => string {
+  const owners = new Map<string, string>();
+  for (const [id, name] of Object.entries(extensionNames)) {
+    const version = pins.find(source => source.id === id)!.version;
+    for (const path of extensionLibraries(id, name, version, "windows-x64")) owners.set(path, id);
+  }
+  return path => owners.get(path) ?? librarySource(path, "windows-x64") ?? "postgresql";
+}
+
 export function includesRuntimePath(path: string, target: ArtifactTarget): boolean {
   if (librarySource(path, target)) return true;
   // ICU installs make fragments and data-building tools here; runtime data is in its shared library.

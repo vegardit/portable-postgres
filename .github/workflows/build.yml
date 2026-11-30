@@ -376,13 +376,20 @@ jobs:
     # A pending review fails its build job only after the manifest upload, so the comparison still runs then.
     if: ${{ !cancelled() && needs.build.result != 'skipped' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    env:
+      SOURCE_UPDATE: ${{ github.event_name == 'pull_request' && github.head_ref == 'dependencies/sources' && github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository }}
 
     steps:
       - name: Git Checkout
         # https://github.com/actions/checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The updater checks the full commit range for reviewer changes and stale pins.
+          fetch-depth: ${{ env.SOURCE_UPDATE == 'true' && '0' || '1' }}
           persist-credentials: false
 
       - name: "Install: Node.js"
@@ -412,6 +419,40 @@ jobs:
         # release job does, including builds whose review is still pending.
         if: ${{ !env.ACT }}
         run: pnpm binaries:compare --require-all-targets "$RUNNER_TEMP/manifests"
+
+      - name: "Install: Python for source comparison"
+        if: env.SOURCE_UPDATE == 'true' && !env.ACT
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: ".python-version"
+
+      - name: "Prepare: source update reviews"
+        id: sources
+        if: env.SOURCE_UPDATE == 'true' && !env.ACT
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: node binaries/sources/build-reviews.ts
+
+      - name: "Share: source update reviews"
+        if: steps.sources.outputs.changed != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: source-update-reviews
+          path: ${{ runner.temp }}/source-reviews
+          overwrite: true
+          if-no-files-found: error
+
+      - name: "Check: tracked source reviews"
+        if: steps.sources.outputs.changed != ''
+        env:
+          CHANGED: ${{ steps.sources.outputs.changed }}
+        run: |
+          if [[ $CHANGED == true ]]; then
+            echo "The source updater must publish the measured review files and rebuild this PR."
+            exit 1
+          fi
 
   readiness:
     name: Native release readiness

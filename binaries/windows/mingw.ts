@@ -9,13 +9,11 @@ import { requireApacheOnlyTimescaleDB } from "../timescaledb.ts";
 import type { HostEvidence } from "../artifact/artifact.ts";
 import { dataOnlyPe } from "../artifact/data-library.ts";
 import {
-  extensionLibraries,
-  extensionNames,
   isIcuDataLibrary,
-  librarySource,
   mingwEvidence,
   mingwNotice,
   mingwSourcePrefix,
+  windowsImageOwner,
 } from "../artifact/runtime-layout.ts";
 import { sources } from "../sources/sources.ts";
 import pins from "./clang64.json" with { type: "json" };
@@ -186,13 +184,8 @@ export async function mingwLinkEvidence(
     evidence:
       "SHA-256 of the pinned package list and the per-image linked toolchain member inventory",
   });
-  const owners = new Map<string, string>();
-  for (const [id, name] of Object.entries(extensionNames)) {
-    const version = sources.find(source => source.id === id)!.version;
-    for (const path of extensionLibraries(id, name, version, "windows-x64")) owners.set(path, id);
-  }
-  const grouped = Map.groupBy(inventory,
-    ([path]) => owners.get(path) ?? librarySource(path, "windows-x64") ?? "postgresql");
+  const owner = windowsImageOwner(sources);
+  const grouped = Map.groupBy(inventory, ([path]) => owner(path));
   const result = [evidence(mingwEvidence, classified)];
   for (const id of [...grouped.keys()].sort()) {
     // The vendor DLLs already belong to the build-wide runtime review.

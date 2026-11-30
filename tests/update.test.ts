@@ -28,6 +28,7 @@ import { root } from "../binaries/paths.ts";
 import { sources } from "../binaries/sources/sources.ts";
 import {
   inspectUpdateBranch,
+  publishReviewFiles,
   publishUpdateBranch,
   refreshUpdateBranch,
 } from "../binaries/sources/update-branch.ts";
@@ -138,7 +139,7 @@ it.each([
     }
   });
 
-it("refreshes only a pin-only branch at the remote tip inspected by the updater", async () => {
+it("refreshes the updater's own pins and reviews at the inspected remote tip", async () => {
   const directory = await mkdtemp(join(tmpdir(), "portable-postgres-update-branch-"));
   const checkout = join(directory, "checkout");
   const remote = join(directory, "remote.git");
@@ -147,16 +148,29 @@ it("refreshes only a pin-only branch at the remote tip inspected by the updater"
   const ref = "refs/heads/dependencies/sources";
   let pushResponse: "normal" | "lost" | "failure" = "normal";
   let prBase = "";
+  const bot = "updater[bot]";
+  let publisher = bot;
+  let publishedTip = "";
+  let recordedTip: string | undefined;
   const tools = vi.spyOn(processTools, "capture").mockImplementation((command, args, options) => {
     if (command === "gh") {
+      if (args.some(arg => arg.startsWith("repos/{owner}/{repo}/activity"))) {
+        return JSON.stringify([{
+          ref,
+          after: recordedTip ?? publishedTip,
+          activity_type: "push",
+          actor: { type: "Bot", login: publisher },
+        }]);
+      }
       expect(args).toContain("head=example:dependencies/sources");
       return prBase;
     }
-    if (args[2] === "push" && pushResponse !== "normal") {
-      if (pushResponse === "lost") run(command, args, options);
-      throw new Error("push response unavailable");
-    }
-    return run(command, args, options);
+    if (args[2] !== "push") return run(command, args, options);
+    if (pushResponse === "failure") throw new Error("push response unavailable");
+    const response = run(command, args, options);
+    publishedTip = args.at(-1)!.split(":")[0]!;
+    if (pushResponse === "lost") throw new Error("push response unavailable");
+    return response;
   });
   try {
     run("git", ["init", "--bare", "-q", remote]);
@@ -169,7 +183,9 @@ it("refreshes only a pin-only branch at the remote tip inspected by the updater"
     const pins = join(checkout, "binaries", "sources", "sources.json");
     await writeFile(pins, "base");
     await writeFile(join(checkout, "binaries/sources/revision.json"), "{}");
-    git("add", "binaries/sources");
+    await mkdir(join(checkout, "binaries/windows"));
+    await writeFile(join(checkout, "binaries/windows/review.json"), "base review");
+    git("add", "binaries");
     git("commit", "-qm", "base");
     const base = git("rev-parse", "HEAD");
     const pin = async (value: string) => {
@@ -180,11 +196,18 @@ it("refreshes only a pin-only branch at the remote tip inspected by the updater"
       git("commit", "-qm", "chore: Update pinned sources");
       return git("rev-parse", "HEAD");
     };
-    expect(inspectUpdateBranch(checkout, base)).toBe("");
+    expect(inspectUpdateBranch(checkout, base, bot)).toBe("");
     await writeFile(pins, "first");
-    expect(refreshUpdateBranch(checkout, "refs/heads/main", "example")).toBe(true);
+    expect(refreshUpdateBranch(checkout, "refs/heads/main", "example", bot)).toBe(true);
     const first = git("rev-parse", "HEAD");
-    expect(inspectUpdateBranch(checkout, base)).toBe(first);
+    expect(inspectUpdateBranch(checkout, base, bot)).toBe(first);
+    // Even a structurally valid pin commit belongs to its actual publisher.
+    publisher = "another-app[bot]";
+    expect(inspectUpdateBranch(checkout, base, bot)).toBeUndefined();
+    publisher = bot;
+    recordedTip = base;
+    expect(inspectUpdateBranch(checkout, base, bot)).toBeUndefined();
+    recordedTip = undefined;
     const next = await pin("next");
     pushResponse = "failure";
     expect(() => publishUpdateBranch(checkout, first, "HEAD")).toThrow("push response unavailable");
@@ -192,14 +215,49 @@ it("refreshes only a pin-only branch at the remote tip inspected by the updater"
     pushResponse = "lost";
     expect.soft(publishUpdateBranch(checkout, first, "HEAD")).toBe(true);
     pushResponse = "normal";
-    expect(inspectUpdateBranch(checkout, base)).toBe(next);
+    expect(inspectUpdateBranch(checkout, base, bot)).toBe(next);
+    // The evidence builder amends the single pin commit. A weekly run with the same base and
+    // pins must keep that exact commit, or every successful evidence refresh starts another Build.
+    const proposal = join(directory, "windows.json");
+    await writeFile(proposal, "{}");
+    expect(
+      publishReviewFiles(checkout, base, next, bot,
+        new Map([["binaries/windows/review.json", proposal]])),
+    ).toBe(true);
+    const reviewed = git("ls-remote", "--heads", "origin", ref).split(/\s/)[0]!;
+    expect(inspectUpdateBranch(checkout, base, bot)).toBe(reviewed);
+    git("checkout", "-q", "--detach", base);
+    await writeFile(pins, "next");
+    expect(refreshUpdateBranch(checkout, "refs/heads/main", "example", bot)).toBe(true);
+    expect(git("ls-remote", "--heads", "origin", ref).split(/\s/)[0]).toBe(reviewed);
+    git("checkout", "-q", "--detach", base);
+    await writeFile(join(checkout, "recipe"), "updated");
+    git("add", "recipe");
+    git("commit", "-qm", "advance main");
+    const advanced = git("rev-parse", "HEAD");
+    await writeFile(pins, "next");
+    expect(refreshUpdateBranch(checkout, "refs/heads/main", "example", bot)).toBe(true);
+    const retest = git("rev-parse", "HEAD");
+    expect(git("rev-parse", retest + "^")).toBe(advanced);
+    expect(git("show", retest + ":binaries/windows/review.json")).toBe("base review");
+    // A rewritten base leaves the updater's own commit on a parent that the base no longer contains.
+    git("checkout", "-q", "--detach", base);
+    await writeFile(join(checkout, "recipe"), "rewritten");
+    git("add", "recipe");
+    git("commit", "-qm", "advance main");
+    const rewritten = git("rev-parse", "HEAD");
+    expect(inspectUpdateBranch(checkout, rewritten, bot)).toBe(retest);
+    await writeFile(pins, "next");
+    expect(refreshUpdateBranch(checkout, "refs/heads/main", "example", bot)).toBe(true);
+    expect(git("rev-parse", "HEAD^")).toBe(rewritten);
     await writeFile(join(checkout, "review.json"), "{}");
     git("add", "review.json");
     git("commit", "-qm", "review: approve the updated pins");
     const approved = git("rev-parse", "HEAD");
     git("push", "origin", "HEAD:" + ref);
-    expect(publishUpdateBranch(checkout, next, first)).toBe(false);
-    expect(inspectUpdateBranch(checkout, base)).toBeUndefined();
+    publishedTip = approved;
+    expect(publishUpdateBranch(checkout, retest, first)).toBe(false);
+    expect(inspectUpdateBranch(checkout, advanced, bot)).toBeUndefined();
     expect(git("ls-remote", "--heads", "origin", ref).split(/\s/)[0]).toBe(approved);
 
     // Dispatch on the updater's own head would make its reviewer commit look merged into the base.
@@ -210,13 +268,13 @@ it("refreshes only a pin-only branch at the remote tip inspected by the updater"
       ["refs/tags/release", /branch ref/],
       ["refs/heads/maintenance", /open pull request.*main/],
     ] as const) {
-      expect.soft(() => refreshUpdateBranch(checkout, baseRef, "example")).toThrow(error);
+      expect.soft(() => refreshUpdateBranch(checkout, baseRef, "example", bot)).toThrow(error);
       expect.soft(git("ls-remote", "--heads", "origin", ref).split(/\s/)[0]).toBe(approved);
     }
     prBase = "maintenance";
     await writeFile(pins, "next");
     git("checkout", "-q", "--detach", base);
-    expect(refreshUpdateBranch(checkout, "refs/heads/maintenance", "example")).toBe(false);
+    expect(refreshUpdateBranch(checkout, "refs/heads/maintenance", "example", bot)).toBe(false);
     expect(git("ls-remote", "--heads", "origin", ref).split(/\s/)[0]).toBe(approved);
   } finally {
     tools.mockRestore();

@@ -8,11 +8,13 @@ For setup, platform build commands and preparing a pull request, see [Contributi
 Merging into `main` records our approval of the change, including its license and host evidence.
 For a documentation-only change, review the text and the documentation checks.
 For a change to the native distribution, review the CI results and decide whether the evidence covers what we will ship.
+For a pull request from the [source updater](#operating-the-source-updater) into `main`, a successful native Build is approval to merge.
 
 ### Check the native build
 
 Open the [Build workflow](../.github/workflows/build.yml) for the pull request.
 Check that `Native release readiness` passed for the revision being merged.
+The check reports on every pull request and runs the full native matrix for merge groups.
 
 - **Target tests.** The jobs test the extracted archives on their target platforms.
   They restore gzip and LZ4 dumps and use the bundled `pg_verifybackup` to check compressed base backups against their manifests.
@@ -49,27 +51,97 @@ We still need to decide whether the cited sources support the licenses and host 
 The native artifact contract explains [which evidence carries forward](native-artifact.md#reusing-review-evidence)
 and [which toolchain components each platform must cover](native-artifact.md#linked-toolchain-components).
 
-## Protecting the main branch
-
-In the GitHub ruleset or branch protection for `main`, require pull requests and the `Native release readiness` check from GitHub Actions.
-Require branches to be up to date or use the merge queue so the check covers the code being merged.
-The check reports on every pull request and runs the full native matrix for merge groups.
-
 ## Operating the source updater
 
 The [Update Sources workflow](../.github/workflows/update-sources.yml) runs every Monday.
 When a pin changes, it opens or refreshes a pull request from `dependencies/sources`.
 It uses a GitHub App so the pull request's checks run automatically.
-Set `PR_UPDATER_APP_ID` as a repository variable and `PR_UPDATER_APP_PRIVATE_KEY` as a repository secret.
-The workflow requests write access to contents and pull requests for the App token.
+Maintainers with write access are trusted to push to `main` and to edit the workflows that use the App key.
+Set the App's client ID as the `PR_UPDATER_CLIENT_ID` repository variable and `PR_UPDATER_APP_PRIVATE_KEY` as a repository secret.
+
+The updater checks the latest GitHub branch activity for the App's bot account and the exact commit it published
+before replacing an existing branch head or merging it.
+The finalizer uses a separate token with pull request write access to update the description.
+
+Build compares all six targets and prepares any supported review-file changes.
+A completed Build on `dependencies/sources` triggers [Merge source updates](../.github/workflows/merge-source-updates.yml).
+It publishes those files on the bot's pull request when the only failures concern release review.
+The new commit runs the full Build again.
+Once the native Build passes, the App rechecks the live PR and pushes the tested head commit to `main`.
+When the push connects, Git checks that the PR branch still points to the tested commit.
+When the server applies the update, it advances `main` only from the tested base to that commit.
+GitHub then marks the PR merged.
+If the PR is still open after a minute, the App checks its branch names and head commit again
+and requests closure if they still match.
+If the updater sees that `main` has advanced or Release has published the proposed tag,
+it regenerates the pins and lets Build test them again.
+It installs the selected base's tooling before looking up releases.
+It updates the pull request description from the published pins and checks it again before merge.
+If the lookup finds no newer pins, the updater reports the base and PR head in the description.
+Check the pins before closing that proposal.
+Unexplained source changes and unrelated failures leave the pull request open.
 
 For a manual run, select the intended base branch.
+To change the destination of an open updater pull request, close it and run Update Sources for the new base.
+GitHub can associate several pull requests with a Build.
+The finalizer ignores associations whose base belongs to another repository.
+It skips publication if a base repository cannot be identified or the number of local associations differs from one.
+The single local PR must point from the tested updater head into `main`.
+The merge uses that PR number and the tested head commit.
 The updater refuses a tag, its own update branch, or a base that conflicts with an open pull request from the update branch.
-Once a reviewer commits changes to the update branch, the updater skips the refresh.
+Once a reviewer commits changes to the update branch, that pull request follows the contributor review and merge procedure.
 It also preserves commits pushed while a refresh is in progress.
-After a squash merge, delete the merged update branch so the next update can create a fresh one.
+After a squash or rebase merge that included reviewer commits, remove the retained updater branch
+so the next update can create a fresh one.
+Use the PR head SHA recorded at merge as the deletion lease.
+Replace `<merged-pr-head-sha>` below with that SHA.
+If the lease fails, inspect the newer work before taking further action.
+
+```sh
+git push '--force-with-lease=refs/heads/dependencies/sources:<merged-pr-head-sha>' origin :refs/heads/dependencies/sources
+```
+
+If the bot PR was a draft when its finalizer ran, mark it ready and rerun **Merge source updates**
+for the Build that tested the current head while its review artifact is available.
+The finalizer checks the live PR and the tested commits again.
 
 ### Reviewing an update from the bot
+
+Build checks both pinned archives for each changed source, even if its target inventories still match.
+It can carry evidence forward for an identical source tree, an extension control file's version change,
+or a versioned SQL installation script whose bytes and permissions match the previous script.
+For other changes, the scan checks recognized license and notice filenames
+and looks for additional license terms at each changed path.
+For a new file, it compares the terms with those in files directly in the nearest existing source directory.
+A new top-level directory has no previously reviewed terms.
+
+Each target compares its file coverage, notices and build evidence with the tracked review.
+When those checks pass, the updater reuses the previously approved license identifiers.
+The native build checks that the sources CMake lists for the LZ4 shared library are directly under upstream's `lib/`.
+For the Apache-only TimescaleDB build, it checks the listed translation units for `tsl/` paths and Timescale License declarations.
+
+If a flagged change lacks a matching assessment, the comparison job reports the affected pins and paths.
+An assessment covers only that archive comparison.
+If a shipped notice file or a target's notice signatures change, the target review still fails.
+In that case, review and complete the pull request directly instead.
+To accept a change that leaves the shipped notices intact, record an assessment in the optional JSON array
+`binaries/sources/reviewed-updates.json` on the base branch.
+Each record needs the source `id`, the exact `fromSha256` and `toSha256`, a `releaseNotes` array of HTTPS links
+covering the release interval, and an `evidence` string explaining which changes ship and why their licenses and attributions still apply.
+`pnpm check` validates the proposed assessment file on its own pull request.
+The bot reads the assessment from the revision of `main` used by the Build.
+After merging the assessment, dispatch **Update Sources** on `main` or wait for its Monday run.
+This refreshes the bot branch on the assessed base.
+Rerunning the earlier Build uses its original commit.
+Alternatively, a contributor can review and complete the pull request directly.
+
+The target reviews retain all contributors' file credits, including credits on renamed versioned libraries.
+When Windows linker inputs change, Build checks the current receipt against the payload and compares it with the receipt
+covered by the previous review.
+It searches retained receipts from this repository's `main` branch, warns about malformed historical receipts,
+and continues until it finds one matching the reviewed digest.
+If none matches or the current receipt is invalid, the comparison fails.
+New toolchain members, changed notices, or changed host requirements need a target-specific review.
 
 Check the proposed releases against the `upstream` entries in [sources.json](../binaries/sources/sources.json).
 PostgreSQL stays within its pinned major version and OpenSSL on the 3.5 LTS patch series.
@@ -95,6 +167,9 @@ Choose the branch and the `dry-run` setting when you start the run.
   A pending review fails the run. A successful dry run stops before release asset preparation.
 - **Publish.** Select `main` and turn off `dry-run`.
   Only the Release workflow publishes native releases, and only from `main`.
+
+Release publication, the source updater and its finalizer use the same queue through their publication steps.
+If a queued release's tag now belongs to different pins on `main`, start Release again from `main`.
 
 A published release is immutable.
 Its tag includes the PostgreSQL version and packaging revision, for example `native-v18.7-r1`.

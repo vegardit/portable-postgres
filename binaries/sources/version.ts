@@ -20,22 +20,29 @@ export const packagingRevision: number = revision.packagingRevision;
  * Returns a name such as `18.7-r1`. A three-part form would read like a PostgreSQL version,
  * and PostgreSQL itself has used two-part versions since release 10.
  */
-export function nativeVersion(): string {
-  const postgresql = sources.find(source => source.id === "postgresql");
+export function versionForPins(
+  pins: ReadonlyArray<{ id: string; version: string }>,
+  revisionNumber: number,
+): string {
+  const postgresql = pins.find(source => source.id === "postgresql");
   if (!postgresql || !/^\d+\.\d+$/.test(postgresql.version)) {
     throw new Error("The PostgreSQL pin must name a major.minor release");
   }
-  if (!Number.isSafeInteger(packagingRevision) || packagingRevision < 1) {
+  if (!Number.isSafeInteger(revisionNumber) || revisionNumber < 1) {
     throw new Error("The packaging revision must be a positive integer");
   }
-  return `${postgresql.version}-r${packagingRevision}`;
+  return `${postgresql.version}-r${revisionNumber}`;
+}
+
+export function nativeVersion(): string {
+  return versionForPins(sources, packagingRevision);
 }
 
 export { compareVersions } from "./compare-versions.ts";
 
 /** The Git tag of a native release; the prefix keeps it apart from future wrapper tags. */
-export function nativeReleaseTag(): string {
-  return "native-v" + nativeVersion();
+export function nativeReleaseTag(version = nativeVersion()): string {
+  return "native-v" + version;
 }
 
 export function nativeArchiveName(target: ArtifactTarget): string {

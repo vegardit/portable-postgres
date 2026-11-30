@@ -47,9 +47,9 @@ Our [pull request template](.github/PULL_REQUEST_TEMPLATE.md) includes the contr
   Run `pnpm install --frozen-lockfile` from the repository root to install the tools pinned in [package.json](package.json) and [pnpm-lock.yaml](pnpm-lock.yaml).
 - **Type checking, formatting and linting.** Use TypeScript 7 to check types, dprint to format and oxlint to lint TypeScript.
   See [Development commands](#development-commands) for the corresponding pnpm scripts.
-- **Python.** The test suite (`pnpm test` or `pnpm check`) requires Python 3.
+- **Python.** Install the Python version pinned in [.python-version](.python-version)
+  to run `pnpm test` or `pnpm check`.
   Put `python` on `PATH` on Windows or `python3` on Linux and macOS.
-  To match CI, install the version in [.python-version](.python-version).
 
 The private root package contains the TypeScript tooling we use to build native archives.
 Node.js runs the `.ts` entry points directly with built-in type stripping.
@@ -245,7 +245,10 @@ The updater keeps PostgreSQL within its pinned major version and OpenSSL on the 
 The contrib modules selected in [runtime-layout.ts](binaries/artifact/runtime-layout.ts) come from the PostgreSQL pin.
 For changes to the Windows toolchain, update [clang64.json](binaries/windows/clang64.json) and [tools.json](binaries/windows/tools.json) by hand.
 
-If the update fails CI, use the job summary to find what needs changing.
+On the bot's pull request, Build compares the changed source archives and prepares the target review files.
+The updater publishes supported changes and the next Build validates them.
+If CI reports an unexplained difference, see the [source review procedure](docs/maintaining.md#reviewing-an-update-from-the-bot)
+and the target job summary.
 
 - **A pinned notice is missing.** Find out where its text moved or whether the code it covered was removed.
   Update the source's `noticeFiles` entry accordingly.
@@ -299,7 +302,8 @@ Update the file for each affected target on your pull request.
    For local verification, rebuild the installation and run `pnpm binaries:validate <target> <installation>`.
 
 The maintainer reviewing your pull request decides whether the evidence covers the change.
-Merging into `main` records that approval.
+For [automated source updates](docs/maintaining.md#operating-the-source-updater), the successful native Build supplies approval.
+Merging into `main` records the approval.
 
 ## Development commands
 
