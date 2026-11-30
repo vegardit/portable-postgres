@@ -161,9 +161,9 @@
   },
   {
     "id": "timescaledb",
-    "version": "2.32.0",
-    "url": "https://codeload.github.com/timescale/timescaledb/tar.gz/refs/tags/2.32.0",
-    "sha256": "881b07882719b53b1fe08753a514c5717baaf9644698fd12d58f63a6a86f4ba0",
+    "version": "2.32.1",
+    "url": "https://codeload.github.com/timescale/timescaledb/tar.gz/refs/tags/2.32.1",
+    "sha256": "c49c9615b2b6623f1c3ad2813b850d4c577d6c65c43bb8eee4b255e1e1af4a9f",
     "upstream": {
       "type": "github",
       "repository": "timescale/timescaledb",
@@ -177,9 +177,9 @@
   },
   {
     "id": "pg_textsearch",
-    "version": "1.5.1",
-    "url": "https://codeload.github.com/timescale/pg_textsearch/tar.gz/refs/tags/v1.5.1",
-    "sha256": "2e7fb76ed96176afc6d16cc5d095ced2cb233ff27fbeaa8c7bfffc82e02f7498",
+    "version": "1.6.0",
+    "url": "https://codeload.github.com/timescale/pg_textsearch/tar.gz/refs/tags/v1.6.0",
+    "sha256": "83e455d462304bea03afc25fd92925c8e67551936e378903d9245d932d9a05b0",
     "upstream": {
       "type": "github",
       "repository": "timescale/pg_textsearch",
@@ -206,9 +206,9 @@
   },
   {
     "id": "plpgsql_check",
-    "version": "2.10.16",
-    "url": "https://codeload.github.com/okbob/plpgsql_check/tar.gz/refs/tags/v2.10.16",
-    "sha256": "b4734ffac4110348e8b963abb5b4f97cf0ade819ab92a74f0ddd47c4141288e3",
+    "version": "2.11.1",
+    "url": "https://codeload.github.com/okbob/plpgsql_check/tar.gz/refs/tags/v2.11.1",
+    "sha256": "351ea79e6f77f69099697a13a8db9f9bc26fefbcb5669f5d929d0f300ccf5d48",
     "upstream": {
       "type": "github",
       "repository": "okbob/plpgsql_check",

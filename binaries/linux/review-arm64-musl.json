@@ -92,7 +92,7 @@
           "lib/pgoutput.so",
           "lib/plpgsql.so",
           "lib/plpgsql_check.so",
-          "lib/timescaledb-2.32.0.so",
+          "lib/timescaledb-2.32.1.so",
           "lib/timescaledb.so",
           "lib/unaccent.so",
           "lib/utf8_and_big5.so",
@@ -1190,8 +1190,8 @@
           "© (C)"
         ],
         "evidence": [
-          "PostgreSQL 18.7 uses the source pin, source notice signatures and shipped notice hashes covered by the linux-arm64-glibc review at bd009b3. The reviewed files are present in this Alpine archive.",
-          "The seven extension libraries also credited to PostgreSQL in that review ship here. The musl startup objects and compiler runtime are covered separately."
+          "Continues the postgresql review for linux-arm64-musl at 32f8c551a7051f7dcd19f0669e990ad0837d9737. Shipped notices and source notice signatures match.",
+          "Retained file credit from lib/timescaledb-2.32.0.so on lib/timescaledb-2.32.1.so."
         ]
       },
       {
@@ -1268,82 +1268,88 @@
           "PostgreSQL"
         ],
         "files": [
-          "lib/timescaledb-2.32.0.so",
+          "lib/timescaledb-2.32.1.so",
           "lib/timescaledb.so",
           "notices/timescaledb-NOTICE",
           "notices/timescaledb.txt",
-          "share/extension/timescaledb--2.10.0--2.32.0.sql",
-          "share/extension/timescaledb--2.10.1--2.32.0.sql",
-          "share/extension/timescaledb--2.10.2--2.32.0.sql",
-          "share/extension/timescaledb--2.10.3--2.32.0.sql",
-          "share/extension/timescaledb--2.11.0--2.32.0.sql",
-          "share/extension/timescaledb--2.11.1--2.32.0.sql",
-          "share/extension/timescaledb--2.11.2--2.32.0.sql",
-          "share/extension/timescaledb--2.12.0--2.32.0.sql",
-          "share/extension/timescaledb--2.12.1--2.32.0.sql",
-          "share/extension/timescaledb--2.12.2--2.32.0.sql",
-          "share/extension/timescaledb--2.13.0--2.32.0.sql",
-          "share/extension/timescaledb--2.13.1--2.32.0.sql",
-          "share/extension/timescaledb--2.14.0--2.32.0.sql",
-          "share/extension/timescaledb--2.14.1--2.32.0.sql",
-          "share/extension/timescaledb--2.14.2--2.32.0.sql",
-          "share/extension/timescaledb--2.15.0--2.32.0.sql",
-          "share/extension/timescaledb--2.15.1--2.32.0.sql",
-          "share/extension/timescaledb--2.15.2--2.32.0.sql",
-          "share/extension/timescaledb--2.15.3--2.32.0.sql",
-          "share/extension/timescaledb--2.16.0--2.32.0.sql",
-          "share/extension/timescaledb--2.16.1--2.32.0.sql",
-          "share/extension/timescaledb--2.17.0--2.32.0.sql",
-          "share/extension/timescaledb--2.17.1--2.32.0.sql",
-          "share/extension/timescaledb--2.17.2--2.32.0.sql",
-          "share/extension/timescaledb--2.18.0--2.32.0.sql",
-          "share/extension/timescaledb--2.18.1--2.32.0.sql",
-          "share/extension/timescaledb--2.18.2--2.32.0.sql",
-          "share/extension/timescaledb--2.19.0--2.32.0.sql",
-          "share/extension/timescaledb--2.19.1--2.32.0.sql",
-          "share/extension/timescaledb--2.19.2--2.32.0.sql",
-          "share/extension/timescaledb--2.19.3--2.32.0.sql",
-          "share/extension/timescaledb--2.20.0--2.32.0.sql",
-          "share/extension/timescaledb--2.20.1--2.32.0.sql",
-          "share/extension/timescaledb--2.20.2--2.32.0.sql",
-          "share/extension/timescaledb--2.20.3--2.32.0.sql",
-          "share/extension/timescaledb--2.21.0--2.32.0.sql",
-          "share/extension/timescaledb--2.21.1--2.32.0.sql",
-          "share/extension/timescaledb--2.21.2--2.32.0.sql",
-          "share/extension/timescaledb--2.21.3--2.32.0.sql",
-          "share/extension/timescaledb--2.21.4--2.32.0.sql",
-          "share/extension/timescaledb--2.22.0--2.32.0.sql",
-          "share/extension/timescaledb--2.22.1--2.32.0.sql",
-          "share/extension/timescaledb--2.23.0--2.32.0.sql",
-          "share/extension/timescaledb--2.23.1--2.32.0.sql",
-          "share/extension/timescaledb--2.24.0--2.32.0.sql",
-          "share/extension/timescaledb--2.25.0--2.32.0.sql",
-          "share/extension/timescaledb--2.25.1--2.32.0.sql",
-          "share/extension/timescaledb--2.25.2--2.32.0.sql",
-          "share/extension/timescaledb--2.26.0--2.32.0.sql",
-          "share/extension/timescaledb--2.26.1--2.32.0.sql",
-          "share/extension/timescaledb--2.26.2--2.32.0.sql",
-          "share/extension/timescaledb--2.26.3--2.32.0.sql",
-          "share/extension/timescaledb--2.26.4--2.32.0.sql",
-          "share/extension/timescaledb--2.27.0--2.32.0.sql",
-          "share/extension/timescaledb--2.27.1--2.32.0.sql",
-          "share/extension/timescaledb--2.27.2--2.32.0.sql",
-          "share/extension/timescaledb--2.28.0--2.32.0.sql",
-          "share/extension/timescaledb--2.28.1--2.32.0.sql",
-          "share/extension/timescaledb--2.28.2--2.32.0.sql",
-          "share/extension/timescaledb--2.28.3--2.32.0.sql",
-          "share/extension/timescaledb--2.29.0--2.32.0.sql",
-          "share/extension/timescaledb--2.29.1--2.32.0.sql",
-          "share/extension/timescaledb--2.29.2--2.32.0.sql",
-          "share/extension/timescaledb--2.30.0--2.32.0.sql",
-          "share/extension/timescaledb--2.30.1--2.32.0.sql",
-          "share/extension/timescaledb--2.30.2--2.32.0.sql",
-          "share/extension/timescaledb--2.31.0--2.32.0.sql",
-          "share/extension/timescaledb--2.32.0.sql",
-          "share/extension/timescaledb--2.9.0--2.32.0.sql",
-          "share/extension/timescaledb--2.9.1--2.32.0.sql",
-          "share/extension/timescaledb--2.9.2--2.32.0.sql",
-          "share/extension/timescaledb--2.9.3--2.32.0.sql",
+          "share/extension/timescaledb--2.10.0--2.32.1.sql",
+          "share/extension/timescaledb--2.10.1--2.32.1.sql",
+          "share/extension/timescaledb--2.10.2--2.32.1.sql",
+          "share/extension/timescaledb--2.10.3--2.32.1.sql",
+          "share/extension/timescaledb--2.11.0--2.32.1.sql",
+          "share/extension/timescaledb--2.11.1--2.32.1.sql",
+          "share/extension/timescaledb--2.11.2--2.32.1.sql",
+          "share/extension/timescaledb--2.12.0--2.32.1.sql",
+          "share/extension/timescaledb--2.12.1--2.32.1.sql",
+          "share/extension/timescaledb--2.12.2--2.32.1.sql",
+          "share/extension/timescaledb--2.13.0--2.32.1.sql",
+          "share/extension/timescaledb--2.13.1--2.32.1.sql",
+          "share/extension/timescaledb--2.14.0--2.32.1.sql",
+          "share/extension/timescaledb--2.14.1--2.32.1.sql",
+          "share/extension/timescaledb--2.14.2--2.32.1.sql",
+          "share/extension/timescaledb--2.15.0--2.32.1.sql",
+          "share/extension/timescaledb--2.15.1--2.32.1.sql",
+          "share/extension/timescaledb--2.15.2--2.32.1.sql",
+          "share/extension/timescaledb--2.15.3--2.32.1.sql",
+          "share/extension/timescaledb--2.16.0--2.32.1.sql",
+          "share/extension/timescaledb--2.16.1--2.32.1.sql",
+          "share/extension/timescaledb--2.17.0--2.32.1.sql",
+          "share/extension/timescaledb--2.17.1--2.32.1.sql",
+          "share/extension/timescaledb--2.17.2--2.32.1.sql",
+          "share/extension/timescaledb--2.18.0--2.32.1.sql",
+          "share/extension/timescaledb--2.18.1--2.32.1.sql",
+          "share/extension/timescaledb--2.18.2--2.32.1.sql",
+          "share/extension/timescaledb--2.19.0--2.32.1.sql",
+          "share/extension/timescaledb--2.19.1--2.32.1.sql",
+          "share/extension/timescaledb--2.19.2--2.32.1.sql",
+          "share/extension/timescaledb--2.19.3--2.32.1.sql",
+          "share/extension/timescaledb--2.20.0--2.32.1.sql",
+          "share/extension/timescaledb--2.20.1--2.32.1.sql",
+          "share/extension/timescaledb--2.20.2--2.32.1.sql",
+          "share/extension/timescaledb--2.20.3--2.32.1.sql",
+          "share/extension/timescaledb--2.21.0--2.32.1.sql",
+          "share/extension/timescaledb--2.21.1--2.32.1.sql",
+          "share/extension/timescaledb--2.21.2--2.32.1.sql",
+          "share/extension/timescaledb--2.21.3--2.32.1.sql",
+          "share/extension/timescaledb--2.21.4--2.32.1.sql",
+          "share/extension/timescaledb--2.22.0--2.32.1.sql",
+          "share/extension/timescaledb--2.22.1--2.32.1.sql",
+          "share/extension/timescaledb--2.23.0--2.32.1.sql",
+          "share/extension/timescaledb--2.23.1--2.32.1.sql",
+          "share/extension/timescaledb--2.24.0--2.32.1.sql",
+          "share/extension/timescaledb--2.25.0--2.32.1.sql",
+          "share/extension/timescaledb--2.25.1--2.32.1.sql",
+          "share/extension/timescaledb--2.25.2--2.32.1.sql",
+          "share/extension/timescaledb--2.26.0--2.32.1.sql",
+          "share/extension/timescaledb--2.26.1--2.32.1.sql",
+          "share/extension/timescaledb--2.26.2--2.32.1.sql",
+          "share/extension/timescaledb--2.26.3--2.32.1.sql",
+          "share/extension/timescaledb--2.26.4--2.32.1.sql",
+          "share/extension/timescaledb--2.27.0--2.32.1.sql",
+          "share/extension/timescaledb--2.27.1--2.32.1.sql",
+          "share/extension/timescaledb--2.27.2--2.32.1.sql",
+          "share/extension/timescaledb--2.27.3--2.32.1.sql",
+          "share/extension/timescaledb--2.28.0--2.32.1.sql",
+          "share/extension/timescaledb--2.28.1--2.32.1.sql",
+          "share/extension/timescaledb--2.28.2--2.32.1.sql",
+          "share/extension/timescaledb--2.28.3--2.32.1.sql",
+          "share/extension/timescaledb--2.28.5--2.32.1.sql",
+          "share/extension/timescaledb--2.29.0--2.32.1.sql",
+          "share/extension/timescaledb--2.29.1--2.32.1.sql",
+          "share/extension/timescaledb--2.29.2--2.32.1.sql",
+          "share/extension/timescaledb--2.29.3--2.32.1.sql",
+          "share/extension/timescaledb--2.30.0--2.32.1.sql",
+          "share/extension/timescaledb--2.30.1--2.32.1.sql",
+          "share/extension/timescaledb--2.30.2--2.32.1.sql",
+          "share/extension/timescaledb--2.30.3--2.32.1.sql",
+          "share/extension/timescaledb--2.31.0--2.32.1.sql",
+          "share/extension/timescaledb--2.31.2--2.32.1.sql",
+          "share/extension/timescaledb--2.32.0--2.32.1.sql",
+          "share/extension/timescaledb--2.32.1.sql",
+          "share/extension/timescaledb--2.9.0--2.32.1.sql",
+          "share/extension/timescaledb--2.9.1--2.32.1.sql",
+          "share/extension/timescaledb--2.9.2--2.32.1.sql",
+          "share/extension/timescaledb--2.9.3--2.32.1.sql",
           "share/extension/timescaledb.control"
         ],
         "notices": [
@@ -1402,8 +1408,9 @@
           "we skip license checks for: | the update script fragments, because the generated update scripts will | contain the license at top, and we don't want to repeat it in the middle | test/sql/dump which contains auto-generated code | src/chunk_adatptive since it's still in BETA"
         ],
         "evidence": [
-          "TimescaleDB 2.32.0 uses the source pin, source notice signatures and shipped notice hashes covered by the linux-arm64-glibc review at bd009b3. The reviewed files are present in this Alpine archive.",
-          "The build checked the compiled sources and recorded the Apache-only profile."
+          "Continues the timescaledb review for linux-arm64-musl at 32f8c551a7051f7dcd19f0669e990ad0837d9737. Shipped notices and source notice signatures match.",
+          "Compared pinned source archives 2.32.0 (881b07882719b53b1fe08753a514c5717baaf9644698fd12d58f63a6a86f4ba0) to 2.32.1 (c49c9615b2b6623f1c3ad2813b850d4c577d6c65c43bb8eee4b255e1e1af4a9f) and found 116 changed paths. The archive scan found no changes to recognized license or notice files and no additional license terms matched by its rules.",
+          "Retained file credit from lib/timescaledb-2.32.0.so on lib/timescaledb-2.32.1.so."
         ]
       },
       {
@@ -1437,7 +1444,8 @@
           "share/extension/pg_textsearch--1.3.1--1.4.0.sql",
           "share/extension/pg_textsearch--1.4.0--1.5.0.sql",
           "share/extension/pg_textsearch--1.5.0--1.5.1.sql",
-          "share/extension/pg_textsearch--1.5.1.sql",
+          "share/extension/pg_textsearch--1.5.1--1.6.0.sql",
+          "share/extension/pg_textsearch--1.6.0.sql",
           "share/extension/pg_textsearch.control"
         ],
         "notices": [
@@ -1460,7 +1468,8 @@
           "licence file NOTICE sha256:7e5f8d9202f2cfc0cb385314fa6d3764b655fbf8887b4a1b37bcedad2cd2fc81"
         ],
         "evidence": [
-          "pg_textsearch 1.5.1 uses the source pin, source notice signatures and shipped notice hashes covered by the linux-arm64-glibc review at bd009b3. The reviewed files are present in this Alpine archive."
+          "Continues the pg_textsearch review for linux-arm64-musl at 32f8c551a7051f7dcd19f0669e990ad0837d9737. Shipped notices and source notice signatures match.",
+          "Compared pinned source archives 1.5.1 (2e7fb76ed96176afc6d16cc5d095ced2cb233ff27fbeaa8c7bfffc82e02f7498) to 1.6.0 (83e455d462304bea03afc25fd92925c8e67551936e378903d9245d932d9a05b0) and found 117 changed paths. The archive scan found no changes to recognized license or notice files and no additional license terms matched by its rules."
         ]
       },
       {
@@ -1514,7 +1523,7 @@
         "files": [
           "lib/plpgsql_check.so",
           "notices/plpgsql_check.txt",
-          "share/extension/plpgsql_check--2.10.sql",
+          "share/extension/plpgsql_check--2.11.sql",
           "share/extension/plpgsql_check.control"
         ],
         "notices": [
@@ -1532,8 +1541,8 @@
           "licence file LICENSE sha256:40b35eecae9cb6e59aa52fe5fa3a39d80534efa99f7751e6834902d9cc92d447"
         ],
         "evidence": [
-          "plpgsql_check 2.10.16 uses the source pin, source notice signatures and shipped notice hashes covered by the linux-arm64-glibc review at bd009b3. The reviewed files are present in this Alpine archive.",
-          "The PostgreSQL notice also covers the code derived from pl_exec.c in src/check_expr.c."
+          "Continues the plpgsql_check review for linux-arm64-musl at 32f8c551a7051f7dcd19f0669e990ad0837d9737. Shipped notices and source notice signatures match.",
+          "Compared pinned source archives 2.10.16 (b4734ffac4110348e8b963abb5b4f97cf0ade819ab92a74f0ddd47c4141288e3) to 2.11.1 (351ea79e6f77f69099697a13a8db9f9bc26fefbcb5669f5d929d0f300ccf5d48) and found 66 changed paths. The archive scan found no changes to recognized license or notice files and no additional license terms matched by its rules."
         ]
       },
       {
@@ -2520,7 +2529,7 @@
           "lib/pgoutput.so",
           "lib/plpgsql.so",
           "lib/plpgsql_check.so",
-          "lib/timescaledb-2.32.0.so",
+          "lib/timescaledb-2.32.1.so",
           "lib/timescaledb.so",
           "lib/unaccent.so",
           "lib/utf8_and_big5.so",
@@ -2545,7 +2554,8 @@
         "noticeSha256": {},
         "toolchain": "22",
         "evidence": [
-          "The AArch64 link records contain Clang 22 compiler-rt startup objects and builtins. The build audited every packaged ELF link for GCC runtime contributions. The grant is in compiler-rt/LICENSE.TXT in llvmorg-22.1.3."
+          "Continues the compiler-rt review for linux-arm64-musl at 32f8c551a7051f7dcd19f0669e990ad0837d9737. Shipped notices and source notice signatures match.",
+          "Retained file credit from lib/timescaledb-2.32.0.so on lib/timescaledb-2.32.1.so."
         ]
       },
       {
@@ -2622,7 +2632,7 @@
           "lib/pgoutput.so",
           "lib/plpgsql.so",
           "lib/plpgsql_check.so",
-          "lib/timescaledb-2.32.0.so",
+          "lib/timescaledb-2.32.1.so",
           "lib/timescaledb.so",
           "lib/unaccent.so",
           "lib/utf8_and_big5.so",
@@ -2652,7 +2662,8 @@
         },
         "toolchain": "musl-dev-1.2.6-r3",
         "evidence": [
-          "The Alpine AArch64 link records identify Scrt1.o, crti.o and crtn.o from musl-dev-1.2.6-r3. The shipped musl-startup.txt matches musl 1.2.6 COPYRIGHT, including its explicit grant for crt files."
+          "Continues the musl-startup review for linux-arm64-musl at 32f8c551a7051f7dcd19f0669e990ad0837d9737. Shipped notices and source notice signatures match.",
+          "Retained file credit from lib/timescaledb-2.32.0.so on lib/timescaledb-2.32.1.so."
         ]
       },
       {

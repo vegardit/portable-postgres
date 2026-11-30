@@ -4,7 +4,6 @@
     "components": [
       {
         "id": "postgresql",
-        "toolchain": "clang64 76a4171c305f1cb28a1f81a0bad34f11946c9ee1e3974aebdd43cd758c9ea73c / c97bbc54e1e162fc44b8d1ca5f143315b25c9d5901dd7e31111298c5c65d7ecf",
         "licenses": [
           "BSD-2-Clause",
           "BSD-3-Clause",
@@ -86,7 +85,7 @@
           "lib/pgoutput.dll",
           "lib/plpgsql.dll",
           "lib/plpgsql_check.dll",
-          "lib/timescaledb-2.32.0.dll",
+          "lib/timescaledb-2.32.1.dll",
           "lib/timescaledb.dll",
           "lib/unaccent.dll",
           "lib/utf8_and_big5.dll",
@@ -909,12 +908,12 @@
           "notices/postgresql-contrib-pgcrypto-crypt-gensalt.c",
           "notices/postgresql-contrib-pgcrypto-crypt-sha.c",
           "notices/postgresql-contrib-pgcrypto-crypt-md5.c",
+          "notices/postgresql-freebsd-crypt-md5.txt",
           "notices/postgresql-unicode-license-v3.txt",
           "notices/postgresql-snowball-copying.txt",
           "notices/postgresql-snowball-website-license.txt",
           "notices/postgresql-fast-crc32-license.txt",
-          "notices/postgresql-x0213-tables.txt",
-          "notices/postgresql-freebsd-crypt-md5.txt"
+          "notices/postgresql-x0213-tables.txt"
         ],
         "noticeSha256": {
           "notices/postgresql.txt": "3d6af92ff8a4c2cdf69afb1cf44edea727922f5cd0cf8b5f72b11cdecac8fdfd",
@@ -956,12 +955,12 @@
           "notices/postgresql-contrib-pgcrypto-crypt-gensalt.c": "49f3186f6421d9e356b3753a5e8dd7ffd4626c75c789c9727def8de41cd005cc",
           "notices/postgresql-contrib-pgcrypto-crypt-sha.c": "38cd7d75aa6c7f7032729ba0effadbfc20e43205d271bc86ab7e1f0e3391d2eb",
           "notices/postgresql-contrib-pgcrypto-crypt-md5.c": "6cb18517ccc569681164e5c8e531c7dfdb18397c98eb448cbf8d747a806a1789",
+          "notices/postgresql-freebsd-crypt-md5.txt": "afb159f394ca4cbed5c26d0529a23a0a59564b5c6441571eb408ecab0250e6c4",
           "notices/postgresql-unicode-license-v3.txt": "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96",
           "notices/postgresql-snowball-copying.txt": "f6f9e4c0e737728ca980de8595ded046d5e077017c1bb0ee05dc794a01434dae",
           "notices/postgresql-snowball-website-license.txt": "d714d7b98b852b2dfd066e8648596f5ff5bb44d41fc93e20f94f0a333131b2b2",
           "notices/postgresql-fast-crc32-license.txt": "2a089b18ed6324886d134edbf9c5e9cde62e13458f30a10200a1f78089f90be7",
-          "notices/postgresql-x0213-tables.txt": "8dd3204470f568a7b8292fcd003fd366b8d26186ef53458925609d33a3fd7a5d",
-          "notices/postgresql-freebsd-crypt-md5.txt": "afb159f394ca4cbed5c26d0529a23a0a59564b5c6441571eb408ecab0250e6c4"
+          "notices/postgresql-x0213-tables.txt": "8dd3204470f568a7b8292fcd003fd366b8d26186ef53458925609d33a3fd7a5d"
         },
         "noticeSignatures": [
           "! Portions Copyright (c) YYYY, PostgreSQL Global Development Group | ! Portions Copyright (c) YYYY, Regents of the University of California",
@@ -1183,14 +1182,14 @@
           "¥Ç¥Õ¥©¥ë¥È¤Î¥¨¥ó¥³¡¼¥Ç¥£¥ó¥°ÊÑ´¹¤È¤·¤Æ»ÈÍÑ¤Ç¤­¤ë¤¿¤á¤Ë¤Ï¡¤¥½¡¼¥¹¥¨¥ó",
           "© (C)"
         ],
+        "toolchain": "clang64 76a4171c305f1cb28a1f81a0bad34f11946c9ee1e3974aebdd43cd758c9ea73c / c97bbc54e1e162fc44b8d1ca5f143315b25c9d5901dd7e31111298c5c65d7ecf",
         "evidence": [
-          "The windows-x64 review at 36075af records the source grants for PostgreSQL core and the earlier extension bundle. Review of the expanded contrib payload uses the paths and notices from dry run 45710944049.",
-          "pgcrypto: Marko Kreen grants BSD-2-Clause in pgcrypto.h, pgp.c and px.c. David Burren grants BSD-3-Clause in crypt-des.c. The blowfish, gensalt and SHA crypt sources state public-domain terms. FreeBSD commit d8e82636a47b records the author-approved BSD-2-Clause grant for the MD5 implementation. notices/postgresql-freebsd-crypt-md5.txt retains that grant."
+          "Continues the postgresql review for windows-x64 at 32f8c551a7051f7dcd19f0669e990ad0837d9737. Shipped notices and source notice signatures match.",
+          "Retained file credit from lib/timescaledb-2.32.0.dll on lib/timescaledb-2.32.1.dll."
         ]
       },
       {
         "id": "pgvector",
-        "toolchain": "clang64 76a4171c305f1cb28a1f81a0bad34f11946c9ee1e3974aebdd43cd758c9ea73c / 7389c09041b8373b73afa44b08a096ab41b7f15ea0dbca501c435327acb89961",
         "licenses": [
           "PostgreSQL"
         ],
@@ -1252,94 +1251,100 @@
           "cp LICENSE README.md /usr/share/doc/pgvector && \\",
           "licence file LICENSE sha256:da5fbc1f146c0131f01680db7fb67998fb22524a6955871cfe79a45432236c04"
         ],
+        "toolchain": "clang64 76a4171c305f1cb28a1f81a0bad34f11946c9ee1e3974aebdd43cd758c9ea73c / 7389c09041b8373b73afa44b08a096ab41b7f15ea0dbca501c435327acb89961",
         "evidence": [
           "The Windows source review in commit 36075af documents the source grants for pgvector. The notice signatures match. The CLANG64 source-specific linked-object identity in this review binds the current Windows images to the receipt from run 45710944049. Toolchain contributions have separate coverage under mingw-runtime."
         ]
       },
       {
         "id": "timescaledb",
-        "toolchain": "clang64 76a4171c305f1cb28a1f81a0bad34f11946c9ee1e3974aebdd43cd758c9ea73c / f4bbf39bc6106bc1cfc23f838473670ebbb2e32d1328bc708a007a6eabb85883",
         "licenses": [
           "Apache-2.0",
           "PostgreSQL"
         ],
         "files": [
-          "lib/timescaledb-2.32.0.dll",
+          "lib/timescaledb-2.32.1.dll",
           "lib/timescaledb.dll",
           "notices/timescaledb-NOTICE",
           "notices/timescaledb.txt",
-          "share/extension/timescaledb--2.10.0--2.32.0.sql",
-          "share/extension/timescaledb--2.10.1--2.32.0.sql",
-          "share/extension/timescaledb--2.10.2--2.32.0.sql",
-          "share/extension/timescaledb--2.10.3--2.32.0.sql",
-          "share/extension/timescaledb--2.11.0--2.32.0.sql",
-          "share/extension/timescaledb--2.11.1--2.32.0.sql",
-          "share/extension/timescaledb--2.11.2--2.32.0.sql",
-          "share/extension/timescaledb--2.12.0--2.32.0.sql",
-          "share/extension/timescaledb--2.12.1--2.32.0.sql",
-          "share/extension/timescaledb--2.12.2--2.32.0.sql",
-          "share/extension/timescaledb--2.13.0--2.32.0.sql",
-          "share/extension/timescaledb--2.13.1--2.32.0.sql",
-          "share/extension/timescaledb--2.14.0--2.32.0.sql",
-          "share/extension/timescaledb--2.14.1--2.32.0.sql",
-          "share/extension/timescaledb--2.14.2--2.32.0.sql",
-          "share/extension/timescaledb--2.15.0--2.32.0.sql",
-          "share/extension/timescaledb--2.15.1--2.32.0.sql",
-          "share/extension/timescaledb--2.15.2--2.32.0.sql",
-          "share/extension/timescaledb--2.15.3--2.32.0.sql",
-          "share/extension/timescaledb--2.16.0--2.32.0.sql",
-          "share/extension/timescaledb--2.16.1--2.32.0.sql",
-          "share/extension/timescaledb--2.17.0--2.32.0.sql",
-          "share/extension/timescaledb--2.17.1--2.32.0.sql",
-          "share/extension/timescaledb--2.17.2--2.32.0.sql",
-          "share/extension/timescaledb--2.18.0--2.32.0.sql",
-          "share/extension/timescaledb--2.18.1--2.32.0.sql",
-          "share/extension/timescaledb--2.18.2--2.32.0.sql",
-          "share/extension/timescaledb--2.19.0--2.32.0.sql",
-          "share/extension/timescaledb--2.19.1--2.32.0.sql",
-          "share/extension/timescaledb--2.19.2--2.32.0.sql",
-          "share/extension/timescaledb--2.19.3--2.32.0.sql",
-          "share/extension/timescaledb--2.20.0--2.32.0.sql",
-          "share/extension/timescaledb--2.20.1--2.32.0.sql",
-          "share/extension/timescaledb--2.20.2--2.32.0.sql",
-          "share/extension/timescaledb--2.20.3--2.32.0.sql",
-          "share/extension/timescaledb--2.21.0--2.32.0.sql",
-          "share/extension/timescaledb--2.21.1--2.32.0.sql",
-          "share/extension/timescaledb--2.21.2--2.32.0.sql",
-          "share/extension/timescaledb--2.21.3--2.32.0.sql",
-          "share/extension/timescaledb--2.21.4--2.32.0.sql",
-          "share/extension/timescaledb--2.22.0--2.32.0.sql",
-          "share/extension/timescaledb--2.22.1--2.32.0.sql",
-          "share/extension/timescaledb--2.23.0--2.32.0.sql",
-          "share/extension/timescaledb--2.23.1--2.32.0.sql",
-          "share/extension/timescaledb--2.24.0--2.32.0.sql",
-          "share/extension/timescaledb--2.25.0--2.32.0.sql",
-          "share/extension/timescaledb--2.25.1--2.32.0.sql",
-          "share/extension/timescaledb--2.25.2--2.32.0.sql",
-          "share/extension/timescaledb--2.26.0--2.32.0.sql",
-          "share/extension/timescaledb--2.26.1--2.32.0.sql",
-          "share/extension/timescaledb--2.26.2--2.32.0.sql",
-          "share/extension/timescaledb--2.26.3--2.32.0.sql",
-          "share/extension/timescaledb--2.26.4--2.32.0.sql",
-          "share/extension/timescaledb--2.27.0--2.32.0.sql",
-          "share/extension/timescaledb--2.27.1--2.32.0.sql",
-          "share/extension/timescaledb--2.27.2--2.32.0.sql",
-          "share/extension/timescaledb--2.28.0--2.32.0.sql",
-          "share/extension/timescaledb--2.28.1--2.32.0.sql",
-          "share/extension/timescaledb--2.28.2--2.32.0.sql",
-          "share/extension/timescaledb--2.28.3--2.32.0.sql",
-          "share/extension/timescaledb--2.29.0--2.32.0.sql",
-          "share/extension/timescaledb--2.29.1--2.32.0.sql",
-          "share/extension/timescaledb--2.29.2--2.32.0.sql",
-          "share/extension/timescaledb--2.30.0--2.32.0.sql",
-          "share/extension/timescaledb--2.30.1--2.32.0.sql",
-          "share/extension/timescaledb--2.30.2--2.32.0.sql",
-          "share/extension/timescaledb--2.31.0--2.32.0.sql",
-          "share/extension/timescaledb--2.32.0.sql",
-          "share/extension/timescaledb--2.9.0--2.32.0.sql",
-          "share/extension/timescaledb--2.9.1--2.32.0.sql",
-          "share/extension/timescaledb--2.9.2--2.32.0.sql",
-          "share/extension/timescaledb--2.9.3--2.32.0.sql",
+          "share/extension/timescaledb--2.10.0--2.32.1.sql",
+          "share/extension/timescaledb--2.10.1--2.32.1.sql",
+          "share/extension/timescaledb--2.10.2--2.32.1.sql",
+          "share/extension/timescaledb--2.10.3--2.32.1.sql",
+          "share/extension/timescaledb--2.11.0--2.32.1.sql",
+          "share/extension/timescaledb--2.11.1--2.32.1.sql",
+          "share/extension/timescaledb--2.11.2--2.32.1.sql",
+          "share/extension/timescaledb--2.12.0--2.32.1.sql",
+          "share/extension/timescaledb--2.12.1--2.32.1.sql",
+          "share/extension/timescaledb--2.12.2--2.32.1.sql",
+          "share/extension/timescaledb--2.13.0--2.32.1.sql",
+          "share/extension/timescaledb--2.13.1--2.32.1.sql",
+          "share/extension/timescaledb--2.14.0--2.32.1.sql",
+          "share/extension/timescaledb--2.14.1--2.32.1.sql",
+          "share/extension/timescaledb--2.14.2--2.32.1.sql",
+          "share/extension/timescaledb--2.15.0--2.32.1.sql",
+          "share/extension/timescaledb--2.15.1--2.32.1.sql",
+          "share/extension/timescaledb--2.15.2--2.32.1.sql",
+          "share/extension/timescaledb--2.15.3--2.32.1.sql",
+          "share/extension/timescaledb--2.16.0--2.32.1.sql",
+          "share/extension/timescaledb--2.16.1--2.32.1.sql",
+          "share/extension/timescaledb--2.17.0--2.32.1.sql",
+          "share/extension/timescaledb--2.17.1--2.32.1.sql",
+          "share/extension/timescaledb--2.17.2--2.32.1.sql",
+          "share/extension/timescaledb--2.18.0--2.32.1.sql",
+          "share/extension/timescaledb--2.18.1--2.32.1.sql",
+          "share/extension/timescaledb--2.18.2--2.32.1.sql",
+          "share/extension/timescaledb--2.19.0--2.32.1.sql",
+          "share/extension/timescaledb--2.19.1--2.32.1.sql",
+          "share/extension/timescaledb--2.19.2--2.32.1.sql",
+          "share/extension/timescaledb--2.19.3--2.32.1.sql",
+          "share/extension/timescaledb--2.20.0--2.32.1.sql",
+          "share/extension/timescaledb--2.20.1--2.32.1.sql",
+          "share/extension/timescaledb--2.20.2--2.32.1.sql",
+          "share/extension/timescaledb--2.20.3--2.32.1.sql",
+          "share/extension/timescaledb--2.21.0--2.32.1.sql",
+          "share/extension/timescaledb--2.21.1--2.32.1.sql",
+          "share/extension/timescaledb--2.21.2--2.32.1.sql",
+          "share/extension/timescaledb--2.21.3--2.32.1.sql",
+          "share/extension/timescaledb--2.21.4--2.32.1.sql",
+          "share/extension/timescaledb--2.22.0--2.32.1.sql",
+          "share/extension/timescaledb--2.22.1--2.32.1.sql",
+          "share/extension/timescaledb--2.23.0--2.32.1.sql",
+          "share/extension/timescaledb--2.23.1--2.32.1.sql",
+          "share/extension/timescaledb--2.24.0--2.32.1.sql",
+          "share/extension/timescaledb--2.25.0--2.32.1.sql",
+          "share/extension/timescaledb--2.25.1--2.32.1.sql",
+          "share/extension/timescaledb--2.25.2--2.32.1.sql",
+          "share/extension/timescaledb--2.26.0--2.32.1.sql",
+          "share/extension/timescaledb--2.26.1--2.32.1.sql",
+          "share/extension/timescaledb--2.26.2--2.32.1.sql",
+          "share/extension/timescaledb--2.26.3--2.32.1.sql",
+          "share/extension/timescaledb--2.26.4--2.32.1.sql",
+          "share/extension/timescaledb--2.27.0--2.32.1.sql",
+          "share/extension/timescaledb--2.27.1--2.32.1.sql",
+          "share/extension/timescaledb--2.27.2--2.32.1.sql",
+          "share/extension/timescaledb--2.27.3--2.32.1.sql",
+          "share/extension/timescaledb--2.28.0--2.32.1.sql",
+          "share/extension/timescaledb--2.28.1--2.32.1.sql",
+          "share/extension/timescaledb--2.28.2--2.32.1.sql",
+          "share/extension/timescaledb--2.28.3--2.32.1.sql",
+          "share/extension/timescaledb--2.28.5--2.32.1.sql",
+          "share/extension/timescaledb--2.29.0--2.32.1.sql",
+          "share/extension/timescaledb--2.29.1--2.32.1.sql",
+          "share/extension/timescaledb--2.29.2--2.32.1.sql",
+          "share/extension/timescaledb--2.29.3--2.32.1.sql",
+          "share/extension/timescaledb--2.30.0--2.32.1.sql",
+          "share/extension/timescaledb--2.30.1--2.32.1.sql",
+          "share/extension/timescaledb--2.30.2--2.32.1.sql",
+          "share/extension/timescaledb--2.30.3--2.32.1.sql",
+          "share/extension/timescaledb--2.31.0--2.32.1.sql",
+          "share/extension/timescaledb--2.31.2--2.32.1.sql",
+          "share/extension/timescaledb--2.32.0--2.32.1.sql",
+          "share/extension/timescaledb--2.32.1.sql",
+          "share/extension/timescaledb--2.9.0--2.32.1.sql",
+          "share/extension/timescaledb--2.9.1--2.32.1.sql",
+          "share/extension/timescaledb--2.9.2--2.32.1.sql",
+          "share/extension/timescaledb--2.9.3--2.32.1.sql",
           "share/extension/timescaledb.control"
         ],
         "notices": [
@@ -1397,13 +1402,16 @@
           "tsl_license_update_check used to check for valid license | __sanitizer.* __sancov.* llvm sanitizer | _ZN11__sanitizer.* llvm sanitizer | __asan.* __odr_asan.* address sanitizer | __ubsan.* _ZN7__ubsan.* undefined behaviour sanitizer | internal_sigreturn gcc | OnPrint gcc | backtrace_uncompress_zdebug libbacktrace | reset_fn_list used by llvm code coverage infrastructure | all of these symbols start with an additional leading '_' on macos",
           "we skip license checks for: | the update script fragments, because the generated update scripts will | contain the license at top, and we don't want to repeat it in the middle | test/sql/dump which contains auto-generated code | src/chunk_adatptive since it's still in BETA"
         ],
+        "toolchain": "clang64 76a4171c305f1cb28a1f81a0bad34f11946c9ee1e3974aebdd43cd758c9ea73c / b6d54739826537ede083dc4dfd81061a6f339cbbaa92b6427de85f59aa45ebda",
         "evidence": [
-          "The Windows source review in commit 36075af documents the source grants for timescaledb. The notice signatures match. The CLANG64 source-specific linked-object identity in this review binds the current Windows images to the receipt from run 45710944049. Toolchain contributions have separate coverage under mingw-runtime."
+          "Continues the timescaledb review for windows-x64 at 32f8c551a7051f7dcd19f0669e990ad0837d9737. Shipped notices and source notice signatures match.",
+          "Compared pinned source archives 2.32.0 (881b07882719b53b1fe08753a514c5717baaf9644698fd12d58f63a6a86f4ba0) to 2.32.1 (c49c9615b2b6623f1c3ad2813b850d4c577d6c65c43bb8eee4b255e1e1af4a9f) and found 116 changed paths. The archive scan found no changes to recognized license or notice files and no additional license terms matched by its rules.",
+          "Retained file credit from lib/timescaledb-2.32.0.dll on lib/timescaledb-2.32.1.dll.",
+          "Compared both Windows linker receipts. The pinned packages match and all selected members were already reviewed."
         ]
       },
       {
         "id": "pg_textsearch",
-        "toolchain": "clang64 76a4171c305f1cb28a1f81a0bad34f11946c9ee1e3974aebdd43cd758c9ea73c / b5f5fd619dda31acd2dcae62650060c06a52ef101452a081ee10f12c60e8d673",
         "licenses": [
           "PostgreSQL"
         ],
@@ -1433,7 +1441,8 @@
           "share/extension/pg_textsearch--1.3.1--1.4.0.sql",
           "share/extension/pg_textsearch--1.4.0--1.5.0.sql",
           "share/extension/pg_textsearch--1.5.0--1.5.1.sql",
-          "share/extension/pg_textsearch--1.5.1.sql",
+          "share/extension/pg_textsearch--1.5.1--1.6.0.sql",
+          "share/extension/pg_textsearch--1.6.0.sql",
           "share/extension/pg_textsearch.control"
         ],
         "notices": [
@@ -1455,13 +1464,16 @@
           "licence file LICENSE sha256:2b322dc146642192056264c1508716957ad67fe03f511a47aac6d86fdba9a6c5",
           "licence file NOTICE sha256:7e5f8d9202f2cfc0cb385314fa6d3764b655fbf8887b4a1b37bcedad2cd2fc81"
         ],
+        "toolchain": "clang64 76a4171c305f1cb28a1f81a0bad34f11946c9ee1e3974aebdd43cd758c9ea73c / 0f85bbedf39507564b7ea9f22a0a30a8f700d1f0852d4c98b6e36006969e31d3",
         "evidence": [
-          "The Windows source review in commit 36075af documents the source grants for pg_textsearch. The notice signatures match. The CLANG64 source-specific linked-object identity in this review binds the current Windows images to the receipt from run 45710944049. Toolchain contributions have separate coverage under mingw-runtime."
+          "Continues the pg_textsearch review for windows-x64 at 32f8c551a7051f7dcd19f0669e990ad0837d9737. Shipped notices and source notice signatures match.",
+          "Compared pinned source archives 1.5.1 (2e7fb76ed96176afc6d16cc5d095ced2cb233ff27fbeaa8c7bfffc82e02f7498) to 1.6.0 (83e455d462304bea03afc25fd92925c8e67551936e378903d9245d932d9a05b0) and found 117 changed paths. The archive scan found no changes to recognized license or notice files and no additional license terms matched by its rules.",
+          "Compared both Windows linker receipts. The pinned packages match and all selected members were already reviewed.",
+          "lib/pg_textsearch.dll: Added lib/libmsvcrt.a(api-ms-win-crt-utility-l1-1-0.dll). Removed no members."
         ]
       },
       {
         "id": "hypopg",
-        "toolchain": "clang64 76a4171c305f1cb28a1f81a0bad34f11946c9ee1e3974aebdd43cd758c9ea73c / 210ed52732e53b46f93252ffbd2b5379325cba2f56eccf2e6c73366e1f09ccdb",
         "licenses": [
           "PostgreSQL"
         ],
@@ -1498,13 +1510,13 @@
           "copyright = 'YYYY, Julien Rouhaud' | epub_copyright = copyright",
           "licence file LICENSE sha256:fa713329f5c5fea7a1b1e0f7263a7818a35a634cbd63c99caa468dfd5619e1de"
         ],
+        "toolchain": "clang64 76a4171c305f1cb28a1f81a0bad34f11946c9ee1e3974aebdd43cd758c9ea73c / 210ed52732e53b46f93252ffbd2b5379325cba2f56eccf2e6c73366e1f09ccdb",
         "evidence": [
           "The Windows source review in commit 36075af documents the source grants for hypopg. The notice signatures match. The CLANG64 source-specific linked-object identity in this review binds the current Windows images to the receipt from run 45710944049. Toolchain contributions have separate coverage under mingw-runtime."
         ]
       },
       {
         "id": "plpgsql_check",
-        "toolchain": "clang64 76a4171c305f1cb28a1f81a0bad34f11946c9ee1e3974aebdd43cd758c9ea73c / 0ffdf7f005bae2fc8fe2fd617ef8d7500ca04801e007379de0f3144e62888e92",
         "licenses": [
           "MIT",
           "PostgreSQL"
@@ -1512,7 +1524,7 @@
         "files": [
           "lib/plpgsql_check.dll",
           "notices/plpgsql_check.txt",
-          "share/extension/plpgsql_check--2.10.sql",
+          "share/extension/plpgsql_check--2.11.sql",
           "share/extension/plpgsql_check.control"
         ],
         "notices": [
@@ -1529,14 +1541,16 @@
           "License: BSD",
           "licence file LICENSE sha256:40b35eecae9cb6e59aa52fe5fa3a39d80534efa99f7751e6834902d9cc92d447"
         ],
+        "toolchain": "clang64 76a4171c305f1cb28a1f81a0bad34f11946c9ee1e3974aebdd43cd758c9ea73c / c385e4b3b7cebac3ce91d71becf07defd51223aad0757c1dc5a84bdd149c76b2",
         "evidence": [
-          "The Windows source review in commit 36075af documents the source grants for plpgsql_check. The notice signatures match. The CLANG64 source-specific linked-object identity in this review binds the current Windows images to the receipt from run 45710944049. Toolchain contributions have separate coverage under mingw-runtime.",
-          "The MIT-licensed extension incorporates PostgreSQL code from pl_exec.c in src/check_expr.c."
+          "Continues the plpgsql_check review for windows-x64 at 32f8c551a7051f7dcd19f0669e990ad0837d9737. Shipped notices and source notice signatures match.",
+          "Compared pinned source archives 2.10.16 (b4734ffac4110348e8b963abb5b4f97cf0ade819ab92a74f0ddd47c4141288e3) to 2.11.1 (351ea79e6f77f69099697a13a8db9f9bc26fefbcb5669f5d929d0f300ccf5d48) and found 66 changed paths. The archive scan found no changes to recognized license or notice files and no additional license terms matched by its rules.",
+          "Compared both Windows linker receipts. The pinned packages match and all selected members were already reviewed.",
+          "lib/plpgsql_check.dll: Added lib/libmingwex.a(lib64_libmingwex_a-gethex.o), lib/libmingwex.a(lib64_libmingwex_a-gmisc.o), lib/libmingwex.a(lib64_libmingwex_a-hd_init.o), lib/libmingwex.a(lib64_libmingwex_a-hexnan.o), lib/libmingwex.a(lib64_libmingwex_a-misc.o), lib/libmingwex.a(lib64_libmingwex_a-smisc.o), lib/libmingwex.a(lib64_libmingwex_a-strtodg.o), lib/libmingwex.a(lib64_libmingwex_a-strtodnrp.o), lib/libmingwex.a(lib64_libmingwex_a-sum.o), lib/libmsvcrt.a(api-ms-win-crt-heap-l1-1-0.dll), lib/libmsvcrt.a(api-ms-win-crt-locale-l1-1-0.dll). Removed no members."
         ]
       },
       {
         "id": "pg_cron",
-        "toolchain": "clang64 76a4171c305f1cb28a1f81a0bad34f11946c9ee1e3974aebdd43cd758c9ea73c / 85f6d7cfeef53850902bf7c243a0e0fba8912a6e65ce4ad932c51d912c6f01ad",
         "licenses": [
           "BSD-4.3TAHOE",
           "PostgreSQL",
@@ -1580,6 +1594,7 @@
           "Copyright YYYY by Paul Vixie | All rights reserved | Distribute freely, except: don't remove my name from the source or | documentation (don't take credit for my work), mark your changes (don't | get me blamed for your possible bugs), don't alter or remove this | notice. May be sold if buildable source is provided to buyer. No | warrantee of any kind, express or implied, is included with this | software; use at your own risk, responsibility for damages (if any) to | anyone resulting from the use of this software rests entirely with the | user.",
           "licence file LICENSE sha256:c56dd143965057e2dc17604019a456a2da3344896333713b14316bd16a4977cc"
         ],
+        "toolchain": "clang64 76a4171c305f1cb28a1f81a0bad34f11946c9ee1e3974aebdd43cd758c9ea73c / 85f6d7cfeef53850902bf7c243a0e0fba8912a6e65ce4ad932c51d912c6f01ad",
         "evidence": [
           "The Windows source review in commit 36075af documents the source grants for pg_cron. The notice signatures match. The CLANG64 source-specific linked-object identity in this review binds the current Windows images to the receipt from run 45710944049. Toolchain contributions have separate coverage under mingw-runtime."
         ]
@@ -1713,7 +1728,6 @@
       },
       {
         "id": "icu",
-        "toolchain": "clang64 76a4171c305f1cb28a1f81a0bad34f11946c9ee1e3974aebdd43cd758c9ea73c / 9aa9771827d96df0248191f05bfb6d7c447fd518e2b0986f3d69ac3215b7ce5a",
         "licenses": [
           "BSD-2-Clause",
           "BSD-3-Clause",
@@ -1961,6 +1975,7 @@
           "© YYYY and later: Unicode, Inc. and others. | License & terms of use: http://www.unicode.org/copyright.html#License",
           "© YYYY and later: Unicode, Inc. and others. | License & terms of use: https://www.unicode.org/copyright.html"
         ],
+        "toolchain": "clang64 76a4171c305f1cb28a1f81a0bad34f11946c9ee1e3974aebdd43cd758c9ea73c / 9aa9771827d96df0248191f05bfb6d7c447fd518e2b0986f3d69ac3215b7ce5a",
         "evidence": [
           "ICU 79.1 ships common and i18n code and the complete locale data. The retained ICU notice covers the current Unicode grant, the legacy ICU license, double-conversion, CJK, Lao and Burmese dictionaries and the IANA time zone database.",
           "Release dry run 45710944049 on windows-x64: the source pins, source notice signatures and retained notice hashes match the reviewed Linux arm64 build. The files listed here are the payload of this target.",
@@ -1969,7 +1984,6 @@
       },
       {
         "id": "zlib",
-        "toolchain": "clang64 76a4171c305f1cb28a1f81a0bad34f11946c9ee1e3974aebdd43cd758c9ea73c / e6c4a5eb2c1249fb36514689e0ea78816994ed83d15749e141f4e045dba591bd",
         "licenses": [
           "Zlib"
         ],
@@ -2060,6 +2074,7 @@
           "{ Copyright (c) YYYY Borland Corporation }",
           "© Copyright Henrik Ravn YYYY | Use, modification and distribution are subject to the Boost Software License, Version 1.0."
         ],
+        "toolchain": "clang64 76a4171c305f1cb28a1f81a0bad34f11946c9ee1e3974aebdd43cd758c9ea73c / e6c4a5eb2c1249fb36514689e0ea78816994ed83d15749e141f4e045dba591bd",
         "evidence": [
           "The compression recipe builds the zlib shared library from its core implementation, without the contrib tools or minizip. notices/zlib.txt retains the Zlib grant.",
           "Release dry run 45710944049 on windows-x64: the source pins, source notice signatures and retained notice hashes match the reviewed Linux arm64 build. The files listed here are the payload of this target."
@@ -2067,7 +2082,6 @@
       },
       {
         "id": "lz4",
-        "toolchain": "clang64 76a4171c305f1cb28a1f81a0bad34f11946c9ee1e3974aebdd43cd758c9ea73c / c853b4ab4872695beffba2e4e6ca3ec128a3f563141bd1fd9ead7d416231d09a",
         "licenses": [
           "BSD-2-Clause"
         ],
@@ -2138,6 +2152,7 @@
           "licence file programs/COPYING sha256:2ee3c965219a639df2ad00ead56c5e5019d6e362e12c86679b794dacb166eadc",
           "licence file tests/data/COPYING sha256:2ee3c965219a639df2ad00ead56c5e5019d6e362e12c86679b794dacb166eadc"
         ],
+        "toolchain": "clang64 76a4171c305f1cb28a1f81a0bad34f11946c9ee1e3974aebdd43cd758c9ea73c / c853b4ab4872695beffba2e4e6ca3ec128a3f563141bd1fd9ead7d416231d09a",
         "evidence": [
           "Only the LZ4 shared library is packaged. The CLI is disabled. notices/lz4.txt, notices/lz4-lib-xxhash.c and notices/lz4-lib-lz4file.h.txt cover the library, embedded xxHash and file API under BSD-2-Clause.",
           "Release dry run 45710944049 on windows-x64: the source pins, source notice signatures and retained notice hashes match the reviewed Linux arm64 build. The files listed here are the payload of this target."
@@ -2145,7 +2160,6 @@
       },
       {
         "id": "openssl",
-        "toolchain": "clang64 76a4171c305f1cb28a1f81a0bad34f11946c9ee1e3974aebdd43cd758c9ea73c / f204efaa0592a2eefe312c783b968b4fd5c831b9de1ab96d22821639fabecf6b",
         "licenses": [
           "Apache-2.0"
         ],
@@ -2297,6 +2311,7 @@
           "¥\u00140;¶\u0002!;)''ï÷!l¿(,:µ¿(*;©:§«½:**;i)*w*ë)ã;U\b:'\u0007):ñ;l*!'Ò£",
           "ÎG©jW"
         ],
+        "toolchain": "clang64 76a4171c305f1cb28a1f81a0bad34f11946c9ee1e3974aebdd43cd758c9ea73c / f204efaa0592a2eefe312c783b968b4fd5c831b9de1ab96d22821639fabecf6b",
         "evidence": [
           "The pinned OpenSSL distribution builds libcrypto and libssl with Apache-2.0 terms retained in notices/openssl.txt. The recipe disables applications, engines and loadable modules. The Perl generators and test certificates are outside the shipped runtime.",
           "Release dry run 45710944049 on windows-x64: the source pins, source notice signatures and retained notice hashes match the reviewed Linux arm64 build. The files listed here are the payload of this target."
@@ -2538,7 +2553,7 @@
           "lib/pgoutput.dll",
           "lib/plpgsql.dll",
           "lib/plpgsql_check.dll",
-          "lib/timescaledb-2.32.0.dll",
+          "lib/timescaledb-2.32.1.dll",
           "lib/timescaledb.dll",
           "lib/unaccent.dll",
           "lib/utf8_and_big5.dll",
@@ -2566,11 +2581,13 @@
         "noticeSha256": {
           "notices/mingw-runtime.txt": "2141c499a486de7445881d328148a647d1047b6461c37915b7b459a6405cf90c"
         },
-        "toolchain": "clang64 76a4171c305f1cb28a1f81a0bad34f11946c9ee1e3974aebdd43cd758c9ea73c / abd3e0fe6a295d0cf5490bc6a1460c30e6aa93f03add2f57ff2d78b11147c203",
+        "toolchain": "clang64 76a4171c305f1cb28a1f81a0bad34f11946c9ee1e3974aebdd43cd758c9ea73c / a80bb6bc26d02cf1917f54152e2bcd9ceba0eb1d4f3760023b7c938effaa994e",
         "evidence": [
-          "Release dry run 45710944049: the 94 image hashes in windows-linked-inputs.txt match the Windows payload manifest. The receipt includes crt2.o, dllcrt2.o, compiler-rt builtins, MinGW UCRT helpers and the pinned libc++ and winpthreads DLLs. notices/mingw-runtime.txt records the corresponding grants.",
-          "LLVM builtins and libc++ use the LLVM exception. The libc++ Ryu conversion code also carries BSL-1.0. Winpthreads carries MIT and BSD-3-Clause. The MinGW startup and UCRT helpers include public-domain code.",
-          "The receipt includes signgam and scanf formatting (ZPL-2.1), getopt (ISC and BSD-2-Clause), gdtoa (Lucent and David Gay) and the MinGW printf formatter (Keith Marshall). The pinned source revisions and notice mapping are documented in docs/native-artifact.md."
+          "Continues the mingw-runtime review for windows-x64 at 32f8c551a7051f7dcd19f0669e990ad0837d9737. Shipped notices and source notice signatures match.",
+          "Retained file credit from lib/timescaledb-2.32.0.dll on lib/timescaledb-2.32.1.dll.",
+          "Compared both Windows linker receipts. The pinned packages match and all selected members were already reviewed.",
+          "lib/pg_textsearch.dll: Added lib/libmsvcrt.a(api-ms-win-crt-utility-l1-1-0.dll). Removed no members.",
+          "lib/plpgsql_check.dll: Added lib/libmingwex.a(lib64_libmingwex_a-gethex.o), lib/libmingwex.a(lib64_libmingwex_a-gmisc.o), lib/libmingwex.a(lib64_libmingwex_a-hd_init.o), lib/libmingwex.a(lib64_libmingwex_a-hexnan.o), lib/libmingwex.a(lib64_libmingwex_a-misc.o), lib/libmingwex.a(lib64_libmingwex_a-smisc.o), lib/libmingwex.a(lib64_libmingwex_a-strtodg.o), lib/libmingwex.a(lib64_libmingwex_a-strtodnrp.o), lib/libmingwex.a(lib64_libmingwex_a-sum.o), lib/libmsvcrt.a(api-ms-win-crt-heap-l1-1-0.dll), lib/libmsvcrt.a(api-ms-win-crt-locale-l1-1-0.dll). Removed no members."
         ]
       }
     ]
