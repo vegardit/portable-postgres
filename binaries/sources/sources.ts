@@ -37,6 +37,7 @@ export async function downloadArchive(
   id: string,
   url: string,
   expectedSha256?: string,
+  expectedSize?: number,
 ): Promise<{ path: string; sha256: string }> {
   await mkdir(directory, { recursive: true });
   const response = await fetch(url, { signal: AbortSignal.timeout(120_000) });
@@ -63,6 +64,10 @@ export async function downloadArchive(
     const sha256 = digest.digest("hex");
     if (expectedSha256 !== undefined && sha256 !== expectedSha256) {
       throw new Error(`Source integrity check failed: ${id} from ${url}`);
+    }
+    // A bad descriptor can disagree with the digest about the size. Only discard this download's staging file.
+    if (expectedSize !== undefined && bytes !== expectedSize) {
+      throw new Error(`${id} archive has ${bytes} bytes, the descriptor says ${expectedSize}`);
     }
     const path = cachedArchivePath(directory, id, sha256);
     await rename(staging, path);

@@ -18,7 +18,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import {
   type ArtifactManifest,
@@ -127,7 +127,13 @@ it.skipIf(process.platform === "win32")("requires owner execute access to core p
   });
 
 it("candidate metadata records portable executables and real control/SQL version paths", async () => {
-  const { root, manifest } = await fixture();
+  const root = await directory();
+  const manifest = await createCandidate(root, "windows-x64", {
+    files: {
+      "share/extension/pg_cron.control":
+        "default_version = '1.0'\ninclude_if_exists 'overrides.conf'\ndefault_version 1.6 # effective default\n",
+    },
+  });
   const result = await validateArtifact(root, "windows-x64", { mode: "candidate" });
   expect(result.executables.postgres).toBe("bin/postgres.exe");
   expect(result.extensions.find(extension => extension.name === "pg_cron")?.version).toBe("1.6");
@@ -140,6 +146,13 @@ it("candidate metadata records portable executables and real control/SQL version
   await expect(validateArtifact(root, "linux-x64-glibc", { mode: "candidate" })).rejects.toThrow(
     "wrong target",
   );
+});
+
+it("refuses a control whose final default can come from an include", async () => {
+  const control = "share/extension/pg_cron.control";
+  await expect(createCandidate(await directory(), "windows-x64", {
+    files: { [control]: "default_version = '1.6'\ninclude 'pgmq.control'\n" },
+  })).rejects.toThrow(/pg_cron\.control.*default_version.*include/i);
 });
 
 it.each(releaseTargets)(
@@ -180,7 +193,11 @@ it.each(releaseTargets)(
 it.each(releaseTargets)("%s requires unaccent's default dictionary when writing a candidate",
   async target => {
     const root = await directory();
-    await expect(createCandidate(root, target, { remove: ["share/tsearch_data/unaccent.rules"] }))
+    // A stop-word list keeps the directory from being empty, as in a real build.
+    await expect(createCandidate(root, target, {
+      files: { "share/tsearch_data/english.stop": "a\n" },
+      remove: ["share/tsearch_data/unaccent.rules"],
+    }))
       .rejects.toThrow("missing unaccent dictionary");
   });
 
@@ -430,6 +447,9 @@ it("rejects traversal, drive paths, and case collisions in artifact paths", asyn
     "../escape",
     "C:/outside",
     "bin/CON.txt",
+    "bin/CoM¹.txt",
+    "lib/LPT²",
+    "share/lpt³.rules",
     "bin/alternate:stream",
     "bin/trailing.",
   ]) {
@@ -904,6 +924,17 @@ it.each([
     ).rejects.toThrow("unsafe path: share/odd");
   });
 
+it.each([
+  ["longer than 255 characters", "share/" + "a".repeat(40) + "/" + "b".repeat(210)],
+  ["with more than 16 segments", "share/" + "a/".repeat(15) + "b"],
+])("candidate validation refuses a path %s, as the wrapper does", async (_, path) => {
+  const root = await directory();
+  // The candidate writes extra files into existing directories only.
+  await mkdir(join(root, dirname(path)), { recursive: true });
+  await expect(createCandidate(root, "windows-x64", { files: { [path]: "fixture" } }))
+    .rejects.toThrow("path too long or too deep: share/");
+});
+
 it("candidate validation requires a boolean measured flag on a host library", async () => {
   const { root, manifest } = await fixture();
   manifest.hostRequirements = hostRequirementsFixture();
@@ -993,6 +1024,18 @@ it("does not accept a directory as an extension SQL file", async () => {
     hostEvidence: [],
     noticeSignatures,
   })).rejects.toThrow("unexpected runtime directory: " + sql);
+});
+
+it("does not accept an empty directory, which the manifest cannot list", async () => {
+  const { root } = await fixture();
+  await rm(join(root, artifactManifestName));
+  await mkdir(join(root, "share", "empty"));
+  await expect(writeArtifactManifest(root, {
+    target: "windows-x64",
+    packagingRevision: 1,
+    hostEvidence: [],
+    noticeSignatures,
+  })).rejects.toThrow("empty directory: share/empty");
 });
 
 it.skipIf(process.platform !== "win32")(

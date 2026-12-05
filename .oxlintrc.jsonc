@@ -50,7 +50,7 @@
   },
   "overrides": [
     {
-      "files": ["**/*.test.{js,cjs,mjs,ts,cts,mts,tsx}"],
+      "files": ["tests/**/*.test.{js,cjs,mjs,ts,cts,mts,tsx}"],
       // Loading Vitest only in this override keeps its category-enabled rules out of Playwright,
       // browser harness, and runtime source files.
       "plugins": ["vitest"],
@@ -119,6 +119,22 @@
         "vitest/prefer-to-be-falsy": "off",
         // Exact `true` assertions must not be weakened to accept every truthy value.
         "vitest/prefer-to-be-truthy": "off",
+      },
+    },
+    {
+      // The Node.js wrapper tests use node:test, so that they run unchanged on the lowest supported Node.js.
+      "files": ["wrappers/node/test/**/*.ts"],
+      "rules": {
+        // node:test runs every test and suite that it registers; their returned promises need no await.
+        // Other promises in the tests stay checked.
+        "typescript/no-floating-promises": [
+          "error",
+          {
+            "allowForKnownSafeCalls": [
+              { "from": "package", "name": ["test", "describe"], "package": "node:test" },
+            ],
+          },
+        ],
       },
     },
   ],

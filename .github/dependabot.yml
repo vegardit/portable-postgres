@@ -24,6 +24,12 @@ updates:
       time: "14:00"
     # Raises the exact pins, but leaves a range such as @types/node ">=26" alone while it admits the release.
     versioning-strategy: increase-if-necessary
+    ignore:
+      # The Node.js wrapper keeps @types/node at or below the minor of its lowest supported Node.js (26.13), so
+      # that its code cannot use a newer API. Raise this bound together with the wrapper's engines.node. The rule
+      # also caps the lock entry of the build tooling's ">=26" range, which needs no newer types.
+      - dependency-name: "@types/node"
+        versions: [">=26.14.0"]
     commit-message:
       prefix: build
       prefix-development: build

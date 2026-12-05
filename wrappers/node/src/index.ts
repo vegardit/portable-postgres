@@ -1,0 +1,18 @@
+/*
+ * SPDX-FileCopyrightText: © Vegard IT GmbH (https://vegardit.com)
+ * SPDX-FileContributor: Sebastian Thomschke
+ * SPDX-License-Identifier: Apache-2.0
+ * SPDX-ArtifactOfProjectHomePage: https://github.com/vegardit/portable-postgres
+ */
+
+/**
+ * Public API of `@vegardit/portable-postgres`. Importing it has no side effects: it starts no process, opens no
+ * handle or connection, installs no signal or exit handler, and writes no file.
+ */
+export { InstallError, UnsupportedPlatformError } from "./errors.ts";
+export {
+  type Installation,
+  openInstallation,
+  type OpenInstallationOptions,
+} from "./installation.ts";
+export { type Target, targets } from "./platform.ts";

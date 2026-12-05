@@ -1,0 +1,164 @@
+# SPDX-FileCopyrightText: © Vegard IT GmbH (https://vegardit.com)
+# SPDX-FileContributor: Sebastian Thomschke
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-ArtifactOfProjectHomePage: https://github.com/vegardit/portable-postgres
+#
+# Tests the Node.js wrapper on every target against the archives of the native release that
+# wrappers/node/src/native-release.json pins. Wrapper-only changes reuse the released archives.
+# Pushes start this workflow directly. For pull requests and merge groups, the Build workflow calls it, so
+# that its required check covers these tests.
+#
+# https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
+name: Wrapper
+
+on: # https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows
+  push:
+    # The same branches and tags as the Build workflow.
+    branches-ignore:
+      - "dependabot/**"
+      - "dependencies/**" # Update Sources workflow
+      - "gh-readonly-queue/**" # merge queue
+    tags-ignore:
+      - "**"
+    # The Build workflow's scope step selects the same paths for pull requests.
+    paths:
+      - "wrappers/**"
+      - ".github/workflows/wrapper.yml"
+      - "binaries/fetch-release.ts"
+      - "tests/fetch-release.test.ts"
+      # The workspace files that select the wrapper's tools, such as the TypeScript catalog.
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+  workflow_call:
+  workflow_dispatch: # https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  ###########################################################
+  checks:
+    ###########################################################
+    # When the Build workflow calls this workflow, it runs the repository checks itself. A push that changes
+    # only the wrapper starts no Build run, so the checks run here.
+    name: Repository checks
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/docs.yml
+
+  ###########################################################
+  test:
+    ###########################################################
+    name: Test (${{ matrix.target }}, Node ${{ matrix.node.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - linux-x64-glibc
+          - linux-arm64-glibc
+          - linux-x64-musl
+          - linux-arm64-musl
+          - macos-arm64
+          - windows-x64
+        node:
+          # The lowest supported Node.js (engines.node), on the tested musl baseline (Alpine 3.24) for musl.
+          - name: "26.13.0"
+            version: "26.13.0"
+            latest: false
+            image: node:26.13.0-alpine3.24
+          # The newest stable Node.js within engines.node. Never the aliases latest, current or node:
+          # setup-node takes the first entry of Node's release index for them, which lists alphas first.
+          # Without check-latest, setup-node takes an older match from the runner's tool cache.
+          - name: newest
+            versionFile: wrappers/node/package.json
+            latest: true
+            image: node:current-alpine
+        # https://github.com/actions/runner-images#available-images
+        include:
+          - target: linux-x64-glibc
+            os: ubuntu-26.04
+          - target: linux-arm64-glibc
+            os: ubuntu-26.04-arm
+          - target: linux-x64-musl
+            os: ubuntu-26.04
+            libc: musl
+          - target: linux-arm64-musl
+            os: ubuntu-26.04-arm
+            libc: musl
+          - target: macos-arm64
+            os: macos-15
+          - target: windows-x64
+            os: windows-2025
+
+    steps:
+      - name: Git Checkout
+        # https://github.com/actions/checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Install: Node.js"
+        # https://github.com/actions/setup-node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node.version }}
+          node-version-file: ${{ matrix.node.versionFile }}
+          check-latest: ${{ matrix.node.latest }}
+
+      - name: "Install: pnpm"
+        # https://github.com/pnpm/action-setup
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: "Install: Node.js dependencies"
+        run: pnpm install --frozen-lockfile
+
+      - name: "Build: wrapper"
+        run: pnpm --filter @vegardit/portable-postgres build
+
+      - name: "Prepare: released archive"
+        id: archive
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          # The download is checked against the pinned digest and size before anything extracts it.
+          archive=$(node binaries/fetch-release.ts wrappers/node/src/native-release.json "$TARGET" \
+            "$RUNNER_TEMP/downloads")
+          installation="$RUNNER_TEMP/installation"
+          mkdir "$installation"
+          # -p keeps the archive's modes instead of applying the runner's umask.
+          if [[ $RUNNER_OS == Windows ]]; then
+            # Windows' own bsdtar reads the ZIP; the GNU tar of Git Bash cannot.
+            "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf "$archive" -C "$installation"
+          elif [[ $RUNNER_OS == macOS ]]; then
+            gtar -xpzf "$archive" -C "$installation"
+          else
+            tar -xpzf "$archive" -C "$installation"
+          fi
+          echo "installation=$installation" >> "$GITHUB_OUTPUT"
+
+      - name: "Test: wrapper against the released archive"
+        env:
+          INSTALLATION: ${{ steps.archive.outputs.installation }}
+          LIBC: ${{ matrix.libc }}
+          IMAGE: ${{ matrix.node.image }}
+        run: |
+          if [[ $LIBC == musl ]]; then
+            # The tests run under the image's musl Node.js, unprivileged as the wrapper requires; a container
+            # job would run its steps as root. --pull always, because the runner can cache an older image.
+            docker run --rm --pull always --user nobody --network none \
+              --mount "type=bind,source=$PWD,target=/workspace" \
+              --mount "type=bind,source=$INSTALLATION,target=/installation,readonly" \
+              --workdir /workspace/wrappers/node --env PORTABLE_POSTGRES_TEST_INSTALLATION=/installation \
+              "$IMAGE" sh -ec 'node --version && node --run test'
+            exit
+          fi
+          node --version
+          cd wrappers/node
+          PORTABLE_POSTGRES_TEST_INSTALLATION="$INSTALLATION" node --run test

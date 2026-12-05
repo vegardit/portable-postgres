@@ -18,9 +18,16 @@ on: # https://docs.github.com/en/actions/reference/workflows-and-actions/events-
       - "gh-readonly-queue/**"
     tags-ignore:
       - "**"
-    paths-ignore:
-      - "**/*.md"
-      - ".github/workflows/stale.yml"
+    # Keep in sync with the pull request scope. The wrapper's own files, including its workflow and release
+    # download, start the Wrapper workflow instead.
+    paths:
+      - "**"
+      - "!**/*.md"
+      - "!.github/workflows/stale.yml"
+      - "!wrappers/**"
+      - "!.github/workflows/wrapper.yml"
+      - "!binaries/fetch-release.ts"
+      - "!tests/fetch-release.test.ts"
   pull_request:
   merge_group:
   workflow_dispatch: # https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch
@@ -39,6 +46,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       native: ${{ steps.scope.outputs.native }}
+      wrapper: ${{ steps.scope.outputs.wrapper }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'pull_request'
@@ -49,6 +57,7 @@ jobs:
       - id: scope
         run: |
           native=true
+          wrapper=false
           if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
             # The checkout is GitHub's test merge, and its first parent is the base it was merged onto.
             # The event's base SHA can be older than that parent and is then missing from this clone.
@@ -58,14 +67,31 @@ jobs:
             fi
             # Compare the tested merge with its base, including both paths of a rename.
             if git diff --quiet --no-renames --ignore-submodules=none HEAD^1 HEAD -- . \
-              ':(exclude,glob)**/*.md' ':(exclude).github/workflows/stale.yml'; then
+              ':(exclude,glob)**/*.md' ':(exclude,glob).github/workflows/stale.yml' \
+              ':(exclude,glob)wrappers/**' ':(exclude,glob).github/workflows/wrapper.yml' \
+              ':(exclude,glob)binaries/fetch-release.ts' ':(exclude,glob)tests/fetch-release.test.ts'; then
               native=false
             else
               status=$?
               [[ $status == 1 ]] || exit "$status"
             fi
+            # The paths that start the Wrapper workflow on a push.
+            if git diff --quiet --no-renames --ignore-submodules=none HEAD^1 HEAD -- \
+              ':(glob)wrappers/**' ':(glob).github/workflows/wrapper.yml' \
+              ':(glob)binaries/fetch-release.ts' ':(glob)tests/fetch-release.test.ts' \
+              ':(glob)package.json' ':(glob)pnpm-lock.yaml' ':(glob)pnpm-workspace.yaml'; then
+              wrapper=false
+            else
+              status=$?
+              [[ $status == 1 ]] || exit "$status"
+              wrapper=true
+            fi
+          elif [[ $GITHUB_EVENT_NAME == merge_group ]]; then
+            # Changes that passed one by one can still conflict once combined.
+            wrapper=true
           fi
           echo "native=$native" >> "$GITHUB_OUTPUT"
+          echo "wrapper=$wrapper" >> "$GITHUB_OUTPUT"
 
   ###########################################################
   docs:
@@ -454,9 +480,19 @@ jobs:
             exit 1
           fi
 
+  ###########################################################
+  wrapper:
+    ###########################################################
+    # The Node.js wrapper's tests against the released archives. The Wrapper workflow cannot be a required check
+    # of its own: its path filter leaves some pull requests without it.
+    name: Wrapper
+    needs: scope
+    if: needs.scope.outputs.wrapper == 'true'
+    uses: ./.github/workflows/wrapper.yml
+
   readiness:
     name: Native release readiness
-    needs: [scope, docs, build, compare]
+    needs: [scope, docs, build, compare, wrapper]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -467,11 +503,20 @@ jobs:
           DOCS: ${{ needs.docs.result }}
           BUILD: ${{ needs.build.result }}
           COMPARE: ${{ needs.compare.result }}
+          WRAPPER_SELECTED: ${{ needs.scope.outputs.wrapper }}
+          WRAPPER: ${{ needs.wrapper.result }}
         run: |
+          native=false
           case "$SCOPE/$NATIVE/$DOCS/$BUILD/$COMPARE" in
-            success/true/skipped/success/success | success/false/success/skipped/skipped) exit 0 ;;
-            *)
-              echo "Checks failed: scope=$SCOPE native=$NATIVE docs=$DOCS build=$BUILD compare=$COMPARE"
-              exit 1
-              ;;
+            success/true/skipped/success/success | success/false/success/skipped/skipped) native=true ;;
           esac
+          wrapper=false
+          case "$WRAPPER_SELECTED/$WRAPPER" in
+            true/success | false/skipped) wrapper=true ;;
+          esac
+          if [[ $native == true && $wrapper == true ]]; then
+            exit 0
+          fi
+          echo "Checks failed: scope=$SCOPE native=$NATIVE docs=$DOCS build=$BUILD compare=$COMPARE" \
+            "wrapper=$WRAPPER_SELECTED/$WRAPPER"
+          exit 1

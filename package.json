@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test",
+    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm wrapper:check",
     "format:check": "dprint check",
     "format:fix": "dprint fmt",
     "lint": "oxlint --deny-warnings .",
@@ -17,6 +17,7 @@
     "binaries:assemble:windows": "node binaries/windows/build.ts assemble",
     "binaries:build:linux": "node binaries/linux/build.ts build",
     "binaries:build:macos": "node binaries/macos/build.ts build",
+    "binaries:build:npm": "node binaries/npm/build.ts",
     "binaries:build:windows": "node binaries/windows/build.ts build",
     "binaries:prune:windows": "node binaries/windows/work.ts",
     "binaries:compare": "node binaries/validate.ts compare",
@@ -32,13 +33,14 @@
     "binaries:verify:archive": "node binaries/validate.ts archive",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json",
-    "typecheck:config": "tsc --showConfig --project"
+    "typecheck:config": "tsc --showConfig --project",
+    "wrapper:check": "pnpm --filter @vegardit/portable-postgres check"
   },
   "devDependencies": {
     "@dprint/json": "0.26.0",
     "@dprint/markdown": "0.29.0",
     "@dprint/typescript": "0.101.0",
-    "@tsconfig/strictest": "2.0.9",
+    "@tsconfig/strictest": "catalog:",
     "@types/node": ">=26",
     "dprint": "0.65.0",
     "dprint-plugin-yaml": "0.6.0",
@@ -46,7 +48,7 @@
     "oxlint-tsgolint": "7.0.2007",
     "tap-parser": "18.3.4",
     "tar": "7.5.23",
-    "typescript": "7.0.2",
+    "typescript": "catalog:",
     "vitest": "5.1.0",
     "zod": "4.6.7"
   },

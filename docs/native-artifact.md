@@ -238,7 +238,16 @@ Its installation `version` is read from the control file's `default_version`.
 It can differ from the source release in `sources`.
 For example, pg_cron 1.6.8 declares SQL version 1.6 and plpgsql_check 2.10.16 declares SQL version 2.10.
 
+The manifest producer uses the last direct assignment,
+including an unquoted numeric value.
+It reports the default as unverifiable if an `include`, `include_if_exists`, or `include_dir`
+follows that assignment, because the included settings could override it.
+
 The SQL list must provide a base installation or an upgrade chain reaching that default version.
+Its files lie directly in `share/extension`; PostgreSQL does not look in subdirectories.
+A default version whose name PostgreSQL rejects has no installation path:
+an empty name, one containing `--` or a directory separator, or one beginning or ending with `-`.
+PostgreSQL checks only the name of the version it installs, not the versions along an upgrade chain.
 A direct `<name>--<default_version>.sql` file is not always present.
 pg_cron supplies a base 1.0 script followed by upgrade scripts.
 Deleting a required script or native library invalidates the installation.
@@ -260,6 +269,7 @@ All manifest payload paths use relative forward-slash notation.
 Absolute/drive paths, parent segments, empty segments, backslashes, control characters,
 Windows reserved names, alternate data streams, and trailing dots/spaces are rejected.
 Payload paths belong under `bin/`, `lib/`, `share/`, or `notices/`.
+A path has at most 255 characters in at most 16 segments.
 Names that collide after case conversion are rejected.
 
 `files` is sorted by the path's ordinal string order.
@@ -269,7 +279,9 @@ A link entry contains `path`, `kind: "symlink"`, and its relative `target`.
 
 Linux and macOS links must resolve directly to ordinary files inside the installation.
 Escaping, absolute, dangling, chained, and directory links are rejected.
-Hard-linked files and special filesystem objects are rejected.
+Special filesystem objects are rejected.
+Empty directories are rejected, because `files` lists only files and links.
+The archive and its release validation also reject hard-linked files.
 Windows links remain unsupported until their creation and extraction semantics have native evidence.
 
 Validating an extracted Linux or macOS artifact requires a POSIX host to read its executable permissions.
@@ -277,6 +289,24 @@ Both targets reject group/world-writable files or directories and setuid or setg
 The owner must be able to execute every core PostgreSQL program.
 Windows validation checks executable file headers, and the installer verifies ACLs.
 The archive SHA-256 check works on every host.
+
+## Installation check of the Node.js wrapper
+
+The Node.js wrapper checks an extracted installation before it runs a program from it.
+The check detects damaged, incomplete, and incompatible installations.
+It does not inspect who may change an installation:
+the wrapper runs its programs with the rights of the account that runs it, as for any other program.
+Keep an installation where only you or root can write.
+Hostile archives are stopped earlier, by the archive digest and by the installer.
+
+The check reads the format, the target, the PostgreSQL version, the four programs that the wrapper runs
+(`postgres`, `initdb`, `pg_ctl`, and `psql`), and the names and versions of the extensions.
+It applies the path and link rules above, except the hard-link rule.
+It trusts the release validation for each extension's files and default version.
+The full verification also compares every entry with `files`, and every file with its SHA-256 and executable flag.
+On Linux and macOS, both modes end by checking that the account that runs the wrapper
+has permission to execute the four programs, which also fails on a file system mounted without execute permission.
+It does not check that the host can load them.
 
 ## Source patches
 

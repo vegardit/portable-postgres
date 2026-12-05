@@ -15,6 +15,8 @@ For a pull request from the [source updater](#operating-the-source-updater) into
 Open the [Build workflow](../.github/workflows/build.yml) for the pull request.
 Check that `Native release readiness` passed for the revision being merged.
 The check reports on every pull request and runs the full native matrix for merge groups.
+It also requires the Node.js wrapper's tests against the released archives,
+for a pull request that changes the wrapper or its inputs and for every merge group.
 
 - **Target tests.** The jobs test the extracted archives on their target platforms.
   They restore gzip and LZ4 dumps and use the bundled `pg_verifybackup` to check compressed base backups against their manifests.
@@ -175,6 +177,11 @@ A published release is immutable.
 Its tag includes the PostgreSQL version and packaging revision, for example `native-v18.7-r1`.
 To publish a correction, use the [next packaging revision](../CONTRIBUTING.md#archive-names-and-revisions).
 
+The README describes the npm packages and the Node.js wrapper as they will be published.
+Until the wrapper's first release, its package is private and the README's `startPostgres` examples do not run.
+The README promises that a minor version or packaging revision never raises a host requirement.
+No check enforces this release rule yet.
+
 ### Local release checks
 
 Preparing assets that include a Windows ZIP archive requires Python 3 on `PATH` as `python` on Windows
@@ -184,6 +191,10 @@ or `python3` on Linux and macOS. Use the version in [.python-version](../.python
 - **Rehearse asset preparation.** Run `pnpm binaries:release <downloads> <output> <owner/repository>` with downloaded candidate archives and a new output directory.
   Omitting `--require-all-targets` lets you supply a single target.
   Every supplied ZIP or tarball must still match the current revision, source pins and a supported target.
+- **Rehearse the npm packages.** Run `pnpm binaries:build:npm <assets> <output>` with a new output directory.
+  `<assets>` holds a release's descriptor and its six archives, for example the published assets or the output of `pnpm binaries:release`.
+  It checks every archive against the descriptor and writes the binaries package and the six platform packages, ready for `npm pack`.
+  It publishes nothing.
 
 To exercise the Linux x64 build job and its release validation locally, use [act](https://github.com/nektos/act).
 
