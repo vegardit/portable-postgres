@@ -4,33 +4,52 @@
 [![License](https://img.shields.io/github/license/vegardit/portable-postgres.svg?color=blue&label=License)](LICENSE.txt)
 
 1. [What is it?](#what-is-it)
+1. [Releases and packages](#releases-and-packages)
 1. [Platforms](#platforms)
 1. [What is included](#what-is-included)
 1. [Limitations](#limitations)
 1. [Usage](#usage)
+   1. [From a native archive](#usage-archive)
+   1. [From npm](#usage-npm)
+1. [Versions](#versions)
 1. [Alternatives](#alternatives)
 1. [Contributing](#contributing)
 1. [License](#license)
 
 ## <a name="what-is-it"></a>What is it?
 
-PostgreSQL 18 in a native archive for local development and integration tests.
-Extract the archive and run PostgreSQL directly on your machine.
+PostgreSQL 18 with a fixed set of extensions for local development and integration tests.
+It runs natively on Linux, macOS and Windows, without a container runtime or an installation.
 
-> **Status:** pre-release. No archives are published yet.
-> GitHub Actions will build ZIP archives for Windows and `.tar.gz` archives for Linux and macOS for download from GitHub Releases.
-> The Node.js wrapper will follow on npm.
+## <a name="releases-and-packages"></a>Releases and packages
+
+portable-postgres comes in three parts:
+
+| Part                                   | Where                                                                     | What it contains                                                                                                      |
+| -------------------------------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Native archives                        | [GitHub Releases](https://github.com/vegardit/portable-postgres/releases) | One archive per platform: a ZIP for Windows, a `.tar.gz` for Linux and macOS. Extract it and run PostgreSQL directly. |
+| `@vegardit/portable-postgres-binaries` | [npm](https://www.npmjs.com/package/@vegardit/portable-postgres-binaries) | The same archives, unmodified, as npm packages.                                                                       |
+| `@vegardit/portable-postgres`          | [npm](https://www.npmjs.com/package/@vegardit/portable-postgres)          | A Node.js wrapper that sets up PostgreSQL from the binaries package and starts and stops disposable servers.          |
+
+The archives need neither Node.js nor npm.
+
+On npm, each archive is a platform package of its own, `@vegardit/portable-postgres-<target>`.
+The binaries package depends on all six, but your package manager usually installs only the one for your [platform](#platforms).
+Its version selects the PostgreSQL release; see [Versions](#versions).
 
 ## <a name="platforms"></a>Platforms
 
-| Platform            | Host requirement                                            |
-| ------------------- | ----------------------------------------------------------- |
-| Linux x64 (glibc)   | glibc 2.35 or newer; tested on Ubuntu 22.04.                |
-| Linux arm64 (glibc) | glibc 2.35 or newer; tested on Ubuntu 22.04.                |
-| Linux x64 (musl)    | Alpine 3.24 with musl 1.2.6.                                |
-| Linux arm64 (musl)  | Alpine 3.24 with musl 1.2.6.                                |
-| Windows x64         | Windows Universal CRT (included with Windows 10 and later). |
-| macOS arm64         | macOS 15 or newer on Apple silicon.                         |
+| Platform            | Target              | Host requirement                                       |
+| ------------------- | ------------------- | ------------------------------------------------------ |
+| Linux x64 (glibc)   | `linux-x64-glibc`   | Requires `GLIBC_2.34` symbols. Tested on Ubuntu 22.04. |
+| Linux arm64 (glibc) | `linux-arm64-glibc` | Requires `GLIBC_2.34` symbols. Tested on Ubuntu 22.04. |
+| Linux x64 (musl)    | `linux-x64-musl`    | Alpine 3.24 with musl 1.2.6.                           |
+| Linux arm64 (musl)  | `linux-arm64-musl`  | Alpine 3.24 with musl 1.2.6.                           |
+| Windows x64         | `windows-x64`       | Windows Universal CRT; tested on Windows Server 2025.  |
+| macOS arm64         | `macos-arm64`       | macOS 15 or newer on Apple silicon.                    |
+
+The target names the archive, `portable-postgres-<version>-<target>.tar.gz` (`.zip` for Windows),
+and its npm platform package, `@vegardit/portable-postgres-<target>`.
 
 ## <a name="what-is-included"></a>What is included
 
@@ -92,7 +111,10 @@ Do not use them for production databases.
 
 ## <a name="usage"></a>Usage
 
-Choose an archive for your platform and verify its SHA-256 against a trusted digest before extracting it.
+### <a name="usage-archive"></a>From a native archive
+
+Download the archive for your platform from [GitHub Releases](https://github.com/vegardit/portable-postgres/releases)
+and verify its SHA-256 against a trusted digest before extracting it.
 The commands below run from the extracted directory.
 Keep the database and its log outside that directory, so that it holds only the archive's files and can be replaced.
 On Linux and macOS, `initdb` creates the data directory, and any missing parent, readable only by you.
@@ -196,6 +218,51 @@ To run a job in another database, schedule it with `cron.schedule_in_database()`
 
 For archive layout and platform requirements, see the [native artifact format](docs/native-artifact.md).
 
+### <a name="usage-npm"></a>From npm
+
+Install the wrapper, the binaries package and a PostgreSQL client such as [`pg`](https://www.npmjs.com/package/pg):
+
+```sh
+npm install --save-dev @vegardit/portable-postgres @vegardit/portable-postgres-binaries pg
+```
+
+The wrapper and the binaries package need Node.js 26.13.0 or newer.
+
+You add two packages because the wrapper contains no PostgreSQL and does not fix its version.
+The binaries package brings PostgreSQL, so you update PostgreSQL and the wrapper independently.
+The wrapper declares the binaries package only as an optional peer dependency, so your package manager installs it only when you list it.
+
+```ts
+import pg from "pg";
+import { startPostgres } from "@vegardit/portable-postgres";
+
+await using server = await startPostgres();
+const client = new pg.Client(server.connectionConfig());
+await client.connect();
+console.log((await client.query("select version()")).rows[0]);
+await client.end();
+// The server stops and its directory is deleted when the scope ends.
+```
+
+The wrapper takes the archive for your platform from the binaries package, extracts it into a cache, and starts a disposable server.
+To extract the archive yourself, `archivePath(target)` of the binaries package returns its path in `node_modules`.
+Keep the extracted installation where only you or root can write:
+the wrapper runs its programs with your account's rights and does not check who may change them.
+
+## <a name="versions"></a>Versions
+
+A native release is named after its PostgreSQL version and a packaging revision:
+`18.7-r1` is the first release of PostgreSQL 18.7, tagged `native-v18.7-r1`.
+The packaging revision counts the releases of one PostgreSQL version, for example after an extension update.
+The binaries package and its platform packages carry the same version in npm form: `18.7.1` for `18.7-r1`.
+The Node.js wrapper versions its own API independently of PostgreSQL,
+so you choose the PostgreSQL version through the binaries package.
+
+Within PostgreSQL 18, a new minor version or packaging revision never removes an extension,
+raises a host requirement under [Platforms](#platforms),
+or adds a Windows system DLL to the [host requirements](docs/native-artifact.md#identity-and-compatibility).
+Such changes wait for the next major version of PostgreSQL.
+
 ## <a name="alternatives"></a>Alternatives
 
 portable-postgres is a native PostgreSQL server with a fixed set of extensions that runs without a container runtime or an installation.
@@ -260,7 +327,8 @@ This enables machine processing of license information based on the SPDX License
 
 PostgreSQL, extensions, and their dependencies retain their own licenses and notices.
 The archives include those notices in their `notices/` directory.
-If you redistribute an archive, follow the applicable license terms for each component.
+The npm platform packages contain the archives unchanged and list their components' licenses in `LICENSE.md`.
+If you redistribute an archive, downloaded or in an npm package, follow the applicable license terms for each component.
 These include the following conditions.
 
 - PostgreSQL's genetic query optimizer contains code by Darrell L. Whitley, granted "for free distribution" on condition that his name and notice are included in any copy (`notices/postgresql-src-backend-optimizer-geqo-geqo_cx.c`).

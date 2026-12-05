@@ -6,6 +6,7 @@
  */
 
 /** Defines and validates language-neutral runtime metadata; candidate checks never imply release license approval. */
+import { createReadStream } from "node:fs";
 import {
   chmod,
   lstat,
@@ -18,6 +19,7 @@ import {
 } from "node:fs/promises";
 import { isAbsolute, join, posix, relative, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { hasInstallPath, readControlDefault } from "./extension-control.ts";
 import { fileSha256 } from "../hash.ts";
 import { sources } from "../sources/sources.ts";
 import {
@@ -273,7 +275,18 @@ export function hasControlCharacter(path: string): boolean {
   return /\p{Cc}/u.test(path);
 }
 
+/**
+ * The longest payload path and its most segments, as the wrapper's path rules allow them. Real paths stay far
+ * below both; the limits bound what checking a manifest can cost.
+ */
+const maxPathLength = 255;
+const maxPathSegments = 16;
+
 function safePath(path: string): void {
+  requireCondition(
+    path.length <= maxPathLength && path.split("/").length <= maxPathSegments,
+    "path too long or too deep: " + path.slice(0, 80),
+  );
   requireCondition(
     !/[<>:"\\|?*]/.test(path) && !hasControlCharacter(path),
     "unsafe path: " + path,
@@ -285,7 +298,7 @@ function safePath(path: string): void {
       "unsafe path: " + path,
     );
     requireCondition(
-      !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part),
+      !/^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³])(?:\.|$)/i.test(part),
       "reserved path: " + path,
     );
   }
@@ -480,6 +493,9 @@ async function scan(installation: string, target: ArtifactTarget): Promise<Conte
           !/^(?:bin|lib|share\/extension|share\/tsearch_data)\//.test(path),
           "unexpected runtime directory: " + path,
         );
+        // The manifest lists only files and links, so it cannot describe an empty directory, which the packer
+        // would still archive and the wrapper's full check would then refuse as unexpected.
+        requireCondition((await readdir(fullPath)).length > 0, "empty directory: " + path);
         await visit(fullPath, path);
       } else if (info.isSymbolicLink()) {
         requireCondition(target !== "windows-x64", "Windows links have not been proven");
@@ -523,36 +539,13 @@ async function scan(installation: string, target: ArtifactTarget): Promise<Conte
   );
 }
 
-function controlVersion(contents: string): string {
-  const version = (/^\s*default_version\s*=\s*'([^']+)'/m.exec(contents))?.[1];
-  requireCondition(
-    version && /^[\d.]+$/.test(version),
-    "missing or unsafe extension default version",
-  );
-  return version;
-}
-
-function hasInstallPath(sql: string[], name: string, version: string): boolean {
-  const reachable = new Set<string>();
-  const upgrades: Array<[string, string]> = [];
-  for (const path of sql) {
-    const parts = posix.basename(path, ".sql").slice(name.length + 2).split("--");
-    if (parts.length === 1) reachable.add(parts[0]!);
-    if (parts.length === 2) upgrades.push([parts[0]!, parts[1]!]);
-  }
-  // One pass per upgrade script is enough to follow the longest upgrade chain.
-  for (const _ of upgrades) {
-    for (const [from, to] of upgrades) if (reachable.has(from)) reachable.add(to);
-  }
-  return reachable.has(version);
-}
-
 async function extensionLayout(
   installation: string,
   target: ArtifactTarget,
   inputs: SourcePin[],
 ): Promise<Extension[]> {
   const paths = await readdir(join(installation, "share/extension"));
+  const maxVersionBytes = paths.reduce((max, path) => Math.max(max, Buffer.byteLength(path)), 0);
   const extensions: Extension[] = [];
   const installedExtensions: ReadonlyArray<readonly [string, string]> = [
     ["postgresql", "plpgsql"],
@@ -562,11 +555,18 @@ async function extensionLayout(
     const source = inputs.find(candidate => candidate.id === sourceId);
     requireCondition(source, "missing source: " + sourceId);
     const control = "share/extension/" + name + ".control";
-    const version = controlVersion(await readFile(join(installation, control), "utf8"));
+    const declared = await readControlDefault(createReadStream(join(installation, control)),
+      maxVersionBytes);
+    if ("problem" in declared) throw new Error(`${errorPrefix}${control}: ${declared.problem}`);
+    const { version } = declared;
+    requireCondition(/^[\d.]+$/.test(version), "missing or unsafe extension default version");
+    // PostgreSQL would look for the scripts where a control file's `directory` points. No bundled control file
+    // sets it, and the native smoke test creates every extension, so a script elsewhere fails before a release.
+    const scripts = "share/extension/" + name + "--";
     const sql = paths.filter(path => path.startsWith(name + "--") && path.endsWith(".sql"))
       .map(path => "share/extension/" + path).sort();
     requireCondition(
-      hasInstallPath(sql, name, version),
+      hasInstallPath(sql, scripts, version),
       "no SQL installation path to " + name + " " + version,
     );
     const libraries = extensionLibraries(sourceId, name, source.version, target);
@@ -742,7 +742,7 @@ export const reviewedHostRequirementsSchema = z.object({
  * Host libraries stay outside the archive and need their own resolved prerequisites and review evidence.
  * A manifest records only verified requirements, with every field filled in; unresolved ones are `null`.
  */
-const hostRequirementsSchema = z.object({
+export const hostRequirementsSchema = z.object({
   status: z.literal("verified", "host prerequisite review is unresolved"),
   os: text,
   cpu: text,

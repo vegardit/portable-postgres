@@ -53,6 +53,8 @@ Our [pull request template](.github/PULL_REQUEST_TEMPLATE.md) includes the contr
 
 The private root package contains the TypeScript tooling we use to build native archives.
 Node.js runs the `.ts` entry points directly with built-in type stripping.
+The Node.js wrapper in [wrappers/node](wrappers/node) is a member of the same pnpm workspace, so one install covers both.
+Its code must run on Node.js 26.13, the oldest version it supports, and its tests use `node:test` instead of Vitest.
 You can run the native build commands after installing dependencies.
 People who download an archive can extract it and run PostgreSQL without Node.js.
 Do not copy application code from other projects or reference wrapper implementations, tests, or automation.
@@ -223,8 +225,10 @@ If a job fails, open its summary to see which check needs attention.
 If release validation failed because a review is incomplete, CI has already uploaded the draft you need to
 [update the evidence on your pull request](#updating-license-and-host-evidence-in-your-pr).
 
-Pull requests that change only Markdown or the stale-issue workflow skip native builds.
+Pull requests that change only Markdown, the stale-issue workflow or the Node.js wrapper skip native builds.
 For them, the Build workflow runs `pnpm check` through the [Documentation workflow](.github/workflows/docs.yml).
+When a pull request changes the wrapper or its inputs, the Build workflow also runs the [Wrapper workflow](.github/workflows/wrapper.yml),
+which tests the wrapper with the released archives.
 
 **Download a candidate.** Sign in to GitHub and open the workflow run.
 The `portable-postgres-<target>` artifact contains the archive and its checksum and is available for 14 days.
@@ -316,7 +320,9 @@ Merging into `main` records the approval.
 - `pnpm build`: type-check the native build tools without emitting files.
 - `pnpm typecheck`: check the build tooling and tests.
 - `pnpm test`: run build-tool regression tests directly from source with Vitest.
-- `pnpm check`: run the formatting, lint, type, and unit checks.
+- `pnpm wrapper:check`: type-check, build and test the Node.js wrapper.
+  Set `PORTABLE_POSTGRES_TEST_INSTALLATION` to an extracted release archive to also check a real installation.
+- `pnpm check`: run the formatting, lint, type, and unit checks, including the wrapper's.
 
 ### Source pins and native builds
 

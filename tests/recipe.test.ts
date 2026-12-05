@@ -109,7 +109,7 @@ it("the native SQL proofs create and count every extension", async () => {
 });
 
 it.each([
-  ...["build", "docs", "merge-source-updates", "release", "update-sources"]
+  ...["build", "docs", "merge-source-updates", "release", "update-sources", "wrapper"]
     .map(name => ".github/workflows/" + name + ".yml"),
   ".github/actions/setup-updater/action.yml",
 ])(
@@ -130,6 +130,48 @@ it("the native scope of a pull request compares the tested merge with its first 
   expect(scope).not.toContain("pull_request.base.sha");
   expect(scope).toContain("HEAD^2");
   expect(scope).toMatch(/git diff [^\n]*"?HEAD\^1"? HEAD /);
+});
+
+it("pushes and pull requests skip the native builds for the same paths", async () => {
+  const workflow = (await read(".github/workflows/build.yml")).replaceAll("\r\n", "\n");
+  const paths = /^ {4}paths:\n((?: {6}- [^\n]*\n)+)/m.exec(workflow)?.[1];
+  expect(paths, "build.yml selects paths for push").toBeDefined();
+  const scope = (/^ {6}- id: scope\n[\s\S]*?(?=^ {2}#{5,})/m.exec(workflow))?.[0];
+  // A wrapper-only change must start no native build on either event, and nothing else may differ.
+  const excluded = captures(scope!, /':\(exclude,glob\)([^']+)'/g);
+  expect(excluded).toContain("wrappers/**");
+  expect(excluded).toContain(".github/workflows/wrapper.yml");
+  expect(captures(paths!, /^ {6}- "([^"]+)"$/gm)).toEqual([
+    "**",
+    ...excluded.map(path => "!" + path),
+  ]);
+  // A push that Build skips must still start a workflow that runs the repository checks.
+  // Only the stale-issue workflow needs none.
+  const checked: string[] = [];
+  for (const name of ["docs", "wrapper"]) {
+    const other = (await read(".github/workflows/" + name + ".yml")).replaceAll("\r\n", "\n");
+    const list = /^ {2}push:\n(?: {4}[^\n]*\n| {6}[^\n]*\n)*? {4}paths:[^\n]*\n((?: {6}[^\n]*\n)+)/m
+      .exec(other)?.[1];
+    expect(list, name + ".yml selects paths for push").toBeDefined();
+    checked.push(...captures(list!, /^ {6}- "([^"]+)"/gm));
+  }
+  const needChecks = excluded.filter(path => path !== ".github/workflows/stale.yml");
+  for (const path of needChecks) expect(checked, path).toContain(path);
+});
+
+it("pull requests run the wrapper tests through Build, for the paths that start them on a push", async () => {
+  const build = (await read(".github/workflows/build.yml")).replaceAll("\r\n", "\n");
+  const scope = (/^ {6}- id: scope\n[\s\S]*?(?=^ {2}#{5,})/m.exec(build))?.[0];
+  expect(scope, "build.yml has the native scope step").toBeDefined();
+  const wrapper = (await read(".github/workflows/wrapper.yml")).replaceAll("\r\n", "\n");
+  const push = /^ {2}push:\n(?: {4}[^\n]*\n| {6}[^\n]*\n)*? {4}paths:[^\n]*\n((?: {6}[^\n]*\n)+)/m
+    .exec(wrapper)?.[1];
+  expect(push, "wrapper.yml selects paths for push").toBeDefined();
+  expect(captures(scope!, /':\(glob\)([^']+)'/g)).toEqual(captures(push!, /^ {6}- "([^"]+)"/gm));
+  // Its own pull request runs would duplicate Build's call, whose required check covers the tests.
+  expect(wrapper).not.toMatch(/^ {2}pull_request:/m);
+  expect(wrapper).toMatch(/^ {2}workflow_call:/m);
+  expect(build).toMatch(/^ {4}uses: \.\/\.github\/workflows\/wrapper\.yml$/m);
 });
 
 it("queue entry precedes the scheduled base snapshot and both publication writes", async () => {
@@ -177,23 +219,28 @@ it("readiness requires the repository checks and the comparison of every selecte
   const workflow = (await read(".github/workflows/build.yml")).replaceAll("\r\n", "\n");
   const readiness = /^ {2}readiness:\n((?: {4}[^\n]*\n|\n)+)/m.exec(workflow)?.[1];
   expect(readiness, "build.yml has the readiness job").toBeDefined();
-  expect(readiness).toContain("needs: [scope, docs, build, compare]");
+  expect(readiness).toContain("needs: [scope, docs, build, compare, wrapper]");
   // GitHub can skip a dependent job after a failure unless its job-level condition still selects it.
   expect(readiness).toMatch(/^ {4}if: always\(\)$/m);
   const script = /^ {8}run: \|\n((?: {10}[^\n]*\n|\n)+)/m.exec(readiness!)?.[1];
   expect(script, "readiness has a shell step").toBeDefined();
   // A skipped job reports no failure, so the checks selected for each path must actually succeed.
-  for (const [scope, native, docs, build, compareResult, expectedStatus] of [
-    ["success", "true", "skipped", "success", "success", 0],
-    ["success", "true", "skipped", "success", "failure", 1],
-    ["success", "true", "skipped", "failure", "success", 1],
-    ["success", "true", "skipped", "success", "skipped", 1],
-    ["success", "true", "skipped", "skipped", "skipped", 1],
-    ["success", "false", "success", "skipped", "skipped", 0],
-    ["success", "false", "failure", "skipped", "skipped", 1],
-    ["success", "false", "skipped", "skipped", "skipped", 1],
-    ["failure", "", "skipped", "skipped", "skipped", 1],
-  ] as const) {
+  const cases = [
+    ["success", "true", "skipped", "success", "success", "false", "skipped", 0],
+    ["success", "true", "skipped", "success", "failure", "false", "skipped", 1],
+    ["success", "true", "skipped", "failure", "success", "false", "skipped", 1],
+    ["success", "true", "skipped", "success", "skipped", "false", "skipped", 1],
+    ["success", "true", "skipped", "skipped", "skipped", "false", "skipped", 1],
+    ["success", "false", "success", "skipped", "skipped", "false", "skipped", 0],
+    ["success", "false", "failure", "skipped", "skipped", "false", "skipped", 1],
+    ["success", "false", "skipped", "skipped", "skipped", "false", "skipped", 1],
+    ["failure", "", "skipped", "skipped", "skipped", "", "skipped", 1],
+    ["success", "true", "skipped", "success", "success", "true", "success", 0],
+    ["success", "false", "success", "skipped", "skipped", "true", "success", 0],
+    ["success", "false", "success", "skipped", "skipped", "true", "failure", 1],
+    ["success", "false", "success", "skipped", "skipped", "true", "skipped", 1],
+  ] as const;
+  for (const [scope, native, docs, build, compareResult, selected, wrapper, expected] of cases) {
     // Git can launch Bash on Windows even when its bundled bash.exe is outside PATH.
     const result = spawnSync("git", ["-c", "alias.check-readiness=!bash -e -s", "check-readiness"],
       {
@@ -205,14 +252,17 @@ it("readiness requires the repository checks and the comparison of every selecte
           DOCS: docs,
           BUILD: build,
           COMPARE: compareResult,
+          WRAPPER_SELECTED: selected,
+          WRAPPER: wrapper,
         },
         encoding: "utf8",
         windowsHide: true,
       });
     if (result.error) throw result.error;
     expect(result.status,
-      `scope=${scope} native=${native} docs=${docs} build=${build} compare=${compareResult}\n${result.stdout}${result.stderr}`)
-      .toBe(expectedStatus);
+      `scope=${scope} native=${native} docs=${docs} build=${build} compare=${compareResult} `
+        + `wrapper=${selected}/${wrapper}\n${result.stdout}${result.stderr}`)
+      .toBe(expected);
   }
   const compare = (/^ {2}compare:\n[\s\S]*?(?=^ {2}\w+:$)/m.exec(workflow))?.[0];
   expect(compare, "build.yml has the compare job").toBeDefined();

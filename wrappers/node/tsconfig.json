@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json.schemastore.org/tsconfig",
+  // Checks the wrapper sources and tests. Tests run from TypeScript through Node's type stripping.
+  "extends": "@tsconfig/strictest/tsconfig.json",
+  "compilerOptions": {
+    // Node.js 26.13 is the lowest supported runtime; @types/node stays at or below its minor (see package.json).
+    "target": "ES2025",
+    "lib": ["ES2025", "ESNext.Disposable"],
+    "types": ["node"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "resolveJsonModule": true,
+    // Sources import each other with `.ts`, which Node's type stripping loads and the build rewrites to `.js`.
+    "rewriteRelativeImportExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "forceConsistentCasingInFileNames": true,
+    "noEmit": true
+  },
+  "include": ["src/**/*.ts", "test/**/*.ts"]
+}

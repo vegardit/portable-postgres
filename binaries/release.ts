@@ -42,13 +42,28 @@ import {
 
 /** Reads the manifest from inside the archive, so the published metadata is the one the archive carries. */
 export async function archivedManifest(archive: string): Promise<ArtifactManifest> {
+  return parseArtifactManifest(await archivedManifestText(archive));
+}
+
+/** Refuses an archive that must not be published because its license or host review is unresolved. */
+export function requireReviewed(
+  name: string,
+  manifest: Pick<ArtifactManifest, "licenseInventory" | "hostRequirements">,
+): void {
+  if (manifest.licenseInventory.status !== "verified" || manifest.hostRequirements === null) {
+    throw new Error(`${name} has not passed the license and host review`);
+  }
+}
+
+/** The manifest inside the archive as text, for callers that read only part of it. */
+export async function archivedManifestText(archive: string): Promise<string> {
   if (archive.endsWith(".zip")) {
-    return parseArtifactManifest(capture(process.platform === "win32" ? "python" : "python3", [
+    return capture(process.platform === "win32" ? "python" : "python3", [
       "-c",
       "import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))",
       archive,
       artifactManifestName,
-    ], { maxBuffer: 64 * 1024 * 1024 }));
+    ], { maxBuffer: 64 * 1024 * 1024 });
   }
   let text: string | undefined;
   await list({
@@ -65,7 +80,7 @@ export async function archivedManifest(archive: string): Promise<ArtifactManifes
   if (text === undefined) {
     throw new Error("Archive has no " + artifactManifestName + ": " + archive);
   }
-  return parseArtifactManifest(text);
+  return text;
 }
 
 export type PreparedRelease = { tag: string; assets: string[] };
@@ -90,7 +105,7 @@ export async function prepareRelease(
   const present = new Set(await readdir(downloads));
   const archives = artifactTargets.filter(target => present.has(nativeArchiveName(target)));
   // A dry run may omit a target, but a stale or misnamed project archive is a failed handoff.
-  const expected = new Set(artifactTargets.map(nativeArchiveName));
+  const expected = new Set(artifactTargets.map(target => nativeArchiveName(target)));
   for (const name of present) {
     if (/^portable-postgres-.*\.(?:tar\.gz|zip)$/.test(name) && !expected.has(name)) {
       throw new Error("Unexpected native archive: " + name);
@@ -153,12 +168,7 @@ export async function prepareRelease(
         );
       }
       // The build job ran release validation in release mode; a candidate archive must not be published.
-      if (
-        options.requireAllTargets
-        && (manifest.licenseInventory.status !== "verified" || manifest.hostRequirements === null)
-      ) {
-        throw new Error(`${name} has not passed the license and host review`);
-      }
+      if (options.requireAllTargets) requireReviewed(name, manifest);
       manifests.set(target, manifest);
       const digest = await fileSha256(archive);
       checksums.push(`${digest}  ${name}`);

@@ -1,8 +1,14 @@
-# Defines pnpm 12 installation policy for the private binary build toolkit.
-# The Node.js wrapper is a separate package, not a discovered workspace member.
+# Defines pnpm 12 installation policy for the private binary build toolkit at the root and the Node.js wrapper.
+# One lockfile covers both; the wrapper's published package has no runtime dependencies, so it never sees it.
+packages:
+  - wrappers/node
 strictPeerDependencies: true
 allowBuilds:
   dprint: true
+# Tools that the root and the wrapper both use stay on one version.
+catalog:
+  "@tsconfig/strictest": 2.0.9
+  typescript: 7.0.2
 # Keep the Node.js floor in devEngines a range; pnpm update would otherwise rewrite it to the newest exact release.
 updateConfig:
   ignoreDependencies:

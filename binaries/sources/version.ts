@@ -45,7 +45,7 @@ export function nativeReleaseTag(version = nativeVersion()): string {
   return "native-v" + version;
 }
 
-export function nativeArchiveName(target: ArtifactTarget): string {
+export function nativeArchiveName(target: ArtifactTarget, version = nativeVersion()): string {
   const extension = target === "windows-x64" ? "zip" : "tar.gz";
-  return `portable-postgres-${nativeVersion()}-${target}.${extension}`;
+  return `portable-postgres-${version}-${target}.${extension}`;
 }

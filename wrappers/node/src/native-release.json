@@ -1,0 +1,36 @@
+{
+  "version": "18.7-r1",
+  "tag": "native-v18.7-r1",
+  "archives": {
+    "linux-x64-glibc": {
+      "url": "https://github.com/vegardit/portable-postgres/releases/download/native-v18.7-r1/portable-postgres-18.7-r1-linux-x64-glibc.tar.gz",
+      "sha256": "15a0ade037122846921b2275e0025924b1867f56d83b33fd92d4c96d7de55111",
+      "size": 36544517
+    },
+    "linux-arm64-glibc": {
+      "url": "https://github.com/vegardit/portable-postgres/releases/download/native-v18.7-r1/portable-postgres-18.7-r1-linux-arm64-glibc.tar.gz",
+      "sha256": "8ffc6a0ea8867423ca7172a069bbb62f2dc89b78bb67c099599b9905d36cf7f0",
+      "size": 36582275
+    },
+    "linux-x64-musl": {
+      "url": "https://github.com/vegardit/portable-postgres/releases/download/native-v18.7-r1/portable-postgres-18.7-r1-linux-x64-musl.tar.gz",
+      "sha256": "29a6e9d91be2e8db2af0c9ec111f018008ba4d183b1b280a82e07c9ddf2de961",
+      "size": 36900329
+    },
+    "linux-arm64-musl": {
+      "url": "https://github.com/vegardit/portable-postgres/releases/download/native-v18.7-r1/portable-postgres-18.7-r1-linux-arm64-musl.tar.gz",
+      "sha256": "9389db6b9e834aa92e57dfb86b26f791ce6e864139daa4051b1a49955dbfa21a",
+      "size": 36996920
+    },
+    "windows-x64": {
+      "url": "https://github.com/vegardit/portable-postgres/releases/download/native-v18.7-r1/portable-postgres-18.7-r1-windows-x64.zip",
+      "sha256": "a25751cf504aaaabc8e90f4b9b7e5d2abe6f8f9ca0923098bd4ca1a2e31fe868",
+      "size": 35626287
+    },
+    "macos-arm64": {
+      "url": "https://github.com/vegardit/portable-postgres/releases/download/native-v18.7-r1/portable-postgres-18.7-r1-macos-arm64.tar.gz",
+      "sha256": "7228664066052cfd1039ce548c4a056c0a8fc6d79d5bb07ba2ab5b3580a16b5e",
+      "size": 33175736
+    }
+  }
+}
