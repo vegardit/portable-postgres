@@ -188,8 +188,8 @@ importers:
         specifier: 0.26.0
         version: 0.26.0
       '@dprint/markdown':
-        specifier: 0.29.0
-        version: 0.29.0
+        specifier: 0.29.1
+        version: 0.29.1
       '@dprint/typescript':
         specifier: 0.101.0
         version: 0.101.0
@@ -340,8 +340,8 @@ packages:
     os: [linux]
     libc: [musl]
 
-  '@dprint/markdown@0.29.0':
-    resolution: {integrity: sha512-4V6MhdqZrTXFeQAfZWHRf6dKPPlx5JA3iCaT8uu6IbZ9gZpZ1R+NzXysczV2aMT/Uub44tWgljbXgnODs5dqXQ==}
+  '@dprint/markdown@0.29.1':
+    resolution: {integrity: sha512-7X6GRUtZ734SKwl7ti55oI+riLmgyUDsW2YMWQbzFMcVO9GknBc6F5UO+KvClIKOVRzjFvwq3Anr8q35wGgG2A==}
 
   '@dprint/typescript@0.101.0':
     resolution: {integrity: sha512-UesK6sSHYFaQW8T1nbvjXTKm63dgbkobApw/AGRyovP+MnlqkgEM+GfVYnBP/b0GWmaBmk/GOkoR4j9DVSrAnQ==}
@@ -1183,7 +1183,7 @@ snapshots:
   '@dprint/linux-x64-musl@0.65.0':
     optional: true
 
-  '@dprint/markdown@0.29.0': {}
+  '@dprint/markdown@0.29.1': {}
 
   '@dprint/typescript@0.101.0': {}
 

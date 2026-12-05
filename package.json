@@ -38,7 +38,7 @@
   },
   "devDependencies": {
     "@dprint/json": "0.26.0",
-    "@dprint/markdown": "0.29.0",
+    "@dprint/markdown": "0.29.1",
     "@dprint/typescript": "0.101.0",
     "@tsconfig/strictest": "catalog:",
     "@types/node": ">=26",
