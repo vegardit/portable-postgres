@@ -47,7 +47,7 @@
     "oxlint": "1.94.0",
     "oxlint-tsgolint": "7.0.2007",
     "tap-parser": "18.3.4",
-    "tar": "7.5.23",
+    "tar": "8.0.2",
     "typescript": "catalog:",
     "vitest": "5.1.0",
     "zod": "4.6.7"
