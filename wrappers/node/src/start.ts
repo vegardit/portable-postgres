@@ -1,0 +1,428 @@
+/*
+ * SPDX-FileCopyrightText: © Vegard IT GmbH (https://vegardit.com)
+ * SPDX-FileContributor: Sebastian Thomschke
+ * SPDX-License-Identifier: Apache-2.0
+ * SPDX-ArtifactOfProjectHomePage: https://github.com/vegardit/portable-postgres
+ */
+
+/**
+ * `startPostgres` and `withPostgres`: the start sequence of a disposable instance on Linux and macOS.
+ * Every step has a deadline; a failure or an abort stops and deletes what was started before the promise rejects.
+ */
+import { randomInt } from "node:crypto";
+import { appendFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { type BootstrapClient, bootstrapClient, runSql, SqlError } from "./bootstrap.ts";
+import { childEnvironment, run } from "./child.ts";
+import {
+  authenticationMethod,
+  configurationFileName,
+  hbaConfiguration,
+  includeLine,
+  invariantArguments,
+  passwordFileLine,
+  quoteIdentifier,
+  wrapperConfiguration,
+} from "./configuration.ts";
+import { StartError, type StartPhase } from "./errors.ts";
+import {
+  createInstanceDirectory,
+  deleteInstanceDirectory,
+  type InstanceDirectory,
+  writePrivateFile,
+} from "./instance-directory.ts";
+import { createInstance, describeExit, type PostgresInstance } from "./instance.ts";
+import { type Installation, openInstallation } from "./installation.ts";
+import { type StartConfig, startConfig, type StartOptions } from "./options.ts";
+import {
+  closeLogOnExit,
+  readPostmasterStatus,
+  ServerLog,
+  type ServerProcess,
+  spawnServer,
+  stopServerProcess,
+} from "./server.ts";
+import { cutMarker, describeError } from "./util.ts";
+
+/** How often the start looks at `postmaster.pid` while the server comes up. */
+const pollInterval = 50;
+
+/** How many ports the start tries when the caller chose none. */
+const portAttempts = 4;
+
+/** Starts one disposable instance and resolves once it answers an authenticated query. */
+export async function startPostgres(options?: StartOptions): Promise<PostgresInstance> {
+  const config = startConfig(options);
+  config.signal?.throwIfAborted();
+  // An Installation object proves nothing about the directory now; the start checks it again from its root. An
+  // abort in the meantime wins over a failure to open it, as in every later step.
+  const installation = await openInstallation(config.installationRoot).catch((error: unknown) => {
+    config.signal?.throwIfAborted();
+    throw error;
+  });
+  config.signal?.throwIfAborted();
+  if (installation.target === "windows-x64") {
+    throw new StartError("This version of the wrapper cannot start PostgreSQL on Windows yet.", {
+      phase: "preflight",
+    });
+  }
+  if (process.getuid?.() === 0) {
+    throw new StartError(
+      "PostgreSQL refuses to run as root. Start it as an unprivileged user.",
+      { phase: "preflight" },
+    );
+  }
+  // initdb runs the programs of its own directory through /bin/sh, with their resolved path in double quotes,
+  // where these characters keep their meaning: a $(...) in the path would run as a command.
+  const binDirectory = dirname(installation.executables.initdb);
+  if (/["$`\\]/.test(binDirectory)) {
+    throw new StartError(
+      `The installation's directory ${binDirectory} contains ", $, \` or \\, and initdb passes it to a shell. `
+        + "Move the installation to a path without them.",
+      { phase: "preflight" },
+    );
+  }
+  return new StartSequence(config, installation).run();
+}
+
+/** Starts an instance, runs `use`, always stops the instance, and returns `use`'s result. */
+export function withPostgres<T>(use: (instance: PostgresInstance) => Promise<T>): Promise<T>;
+export function withPostgres<T>(
+  options: StartOptions,
+  use: (instance: PostgresInstance) => Promise<T>,
+): Promise<T>;
+export async function withPostgres<T>(
+  first: StartOptions | ((instance: PostgresInstance) => Promise<T>),
+  second?: (instance: PostgresInstance) => Promise<T>,
+): Promise<T> {
+  const [options, use] = typeof first === "function" ? [undefined, first] : [first, second];
+  if (typeof use !== "function") throw new TypeError("withPostgres needs a function to run.");
+  const instance = await startPostgres(options);
+  let result: T;
+  try {
+    result = await use(instance);
+  } catch (error) {
+    try {
+      await instance.stop();
+    } catch (stopError) {
+      throw new AggregateError([error, stopError],
+        "The function failed, and stopping the server failed too.", { cause: stopError });
+    }
+    throw error;
+  }
+  await instance.stop();
+  return result;
+}
+
+/**
+ * Hides the password in a line of initdb's output. initdb sets it with `ALTER USER … WITH PASSWORD E'…'`, and
+ * PostgreSQL prints that statement when it fails for any reason. Everything after the opening quote goes, to the end
+ * of the line: the password may contain doubled quotes, and a cut line has no closing quote.
+ */
+export function hideInitdbPassword(line: string): string {
+  const statement = /\bPASSWORD\s+E?'/.exec(line);
+  if (statement === null) return line;
+  return line.slice(0, statement.index + statement[0].length) + "[hidden]"
+    + (line.endsWith(cutMarker) ? cutMarker : "");
+}
+
+/** A step that failed, with the details that its `StartError` reports. */
+class StepError extends Error {
+  override readonly name = "StepError";
+  readonly details: {
+    readonly exitCode?: number | undefined;
+    readonly signal?: string | undefined;
+    readonly log?: string | undefined;
+  };
+
+  constructor(message: string, details: StepError["details"] = {}, options?: ErrorOptions) {
+    super(message, options);
+    this.details = details;
+  }
+}
+
+class StartSequence {
+  readonly #config: StartConfig;
+  readonly #installation: Installation;
+  #environment: Record<string, string> = {};
+  #phase: StartPhase = "preflight";
+  #directory: InstanceDirectory | undefined;
+  #log: ServerLog | undefined;
+  #server: ServerProcess | undefined;
+  #port = 0;
+
+  constructor(config: StartConfig, installation: Installation) {
+    this.#config = config;
+    this.#installation = installation;
+  }
+
+  async run(): Promise<PostgresInstance> {
+    try {
+      return await this.#steps();
+    } catch (error) {
+      throw await this.#fail(error);
+    }
+  }
+
+  async #steps(): Promise<PostgresInstance> {
+    const config = this.#config;
+    const directory = await createInstanceDirectory(config.directory);
+    this.#directory = directory;
+    this.#environment = childEnvironment(
+      dirname(this.#installation.executables.postgres),
+      directory.opensslConfiguration,
+    );
+    this.#checkAbort();
+
+    this.#phase = "initdb";
+    await this.#initdb(directory);
+    this.#checkAbort();
+
+    this.#phase = "start";
+    await writeFile(join(directory.data, "pg_hba.conf"), hbaConfiguration(config.host), {
+      mode: 0o600,
+    });
+    await writePrivateFile(join(directory.data, configurationFileName),
+      wrapperConfiguration(config.durability));
+    await appendFile(join(directory.data, "postgresql.conf"), includeLine);
+    this.#log = new ServerLog(directory.serverLog, config.onLog === undefined
+      ? undefined
+      : line => config.onLog?.(line, "server"));
+    const { client, server } = await this.#startServer(directory, this.#log);
+
+    this.#phase = "bootstrap";
+    if (config.database !== "postgres") {
+      try {
+        await runSql(client, `CREATE DATABASE ${quoteIdentifier(config.database)};\n`,
+          config.timeouts.bootstrap, config.signal);
+      } catch (error) {
+        this.#checkAbort();
+        throw this.#sqlFailure(`Could not create the database ${JSON.stringify(config.database)}.`,
+          error);
+      }
+    }
+    this.#checkAbort();
+
+    return createInstance({
+      host: config.host,
+      port: this.#port,
+      user: config.user,
+      password: config.password,
+      database: config.database,
+      installation: this.#installation,
+      directory,
+      server,
+      log: this.#log,
+      client,
+      keepDirectory: config.keepDirectory,
+      bootstrapTimeout: config.timeouts.bootstrap,
+      stopTimeout: config.timeouts.stop,
+    });
+  }
+
+  async #initdb(directory: InstanceDirectory): Promise<void> {
+    const config = this.#config;
+    const { locale } = config;
+    // initdb reads only the first line of the file, which is why a password must not contain a line break.
+    await writePrivateFile(directory.initdbPasswordFile, config.password + "\n");
+    const args = [
+      "-D",
+      directory.data,
+      "-U",
+      config.user,
+      "--pwfile=" + directory.initdbPasswordFile,
+      "--auth-host=" + authenticationMethod,
+      "--auth-local=" + authenticationMethod,
+      "--encoding=" + locale.encoding,
+      "--locale=" + locale.locale,
+      "--locale-provider=" + locale.provider,
+      ...locale.builtinLocale === undefined ? [] : ["--builtin-locale=" + locale.builtinLocale],
+      ...locale.icuLocale === undefined ? [] : ["--icu-locale=" + locale.icuLocale],
+      "--no-instructions",
+    ];
+    let result;
+    try {
+      result = await run(this.#installation.executables.initdb, args, {
+        environment: this.#environment,
+        timeout: config.timeouts.initdb,
+        signal: config.signal,
+        redactLine: hideInitdbPassword,
+        onLine: config.onLog === undefined ? undefined : line => config.onLog?.(line, "initdb"),
+      });
+    } finally {
+      await rm(directory.initdbPasswordFile, { force: true });
+    }
+    this.#checkAbort();
+    if (result.timedOut) {
+      // initdb waits for every program that it runs, so it still ran at the deadline, and killing its process
+      // group ended them all: nothing writes to the directory any more, and the cleanup deletes it as after any
+      // other failure.
+      throw new StepError(
+        `initdb did not finish within ${config.timeouts.initdb} ms and was killed.`,
+        { log: result.output },
+      );
+    }
+    if (result.code !== 0) {
+      throw new StepError(`initdb failed with ${describeExit(result)}.`, {
+        exitCode: result.code ?? undefined,
+        signal: result.signal ?? undefined,
+        log: result.output,
+      });
+    }
+  }
+
+  /** Starts the server, on another port when the chosen one is taken, and waits until it is ready. */
+  async #startServer(
+    directory: InstanceDirectory,
+    log: ServerLog,
+  ): Promise<{ client: BootstrapClient; server: ServerProcess }> {
+    const config = this.#config;
+    const deadline = Date.now() + config.timeouts.startup;
+    for (let attempt = 1;; attempt++) {
+      this.#phase = "start";
+      this.#port = config.port ?? randomInt(16_384, 49_152);
+      // Written for each port, before the server can accept the first connection.
+      await writeFile(directory.passwordFile,
+        passwordFileLine(config.host, this.#port, config.user, config.password), { mode: 0o600 });
+      const client = bootstrapClient(this.#installation.executables.psql, this.#environment, {
+        host: config.host,
+        port: this.#port,
+        user: config.user,
+        passwordFile: directory.passwordFile,
+      });
+      const server = spawnServer(
+        this.#installation.executables.postgres,
+        directory.data,
+        invariantArguments(config.host, this.#port),
+        this.#environment,
+        log,
+      );
+      this.#server = server;
+      const outcome = await this.#waitUntilReady(directory, server, client, deadline);
+      if (outcome === "ready") return { client, server };
+      if (config.port !== undefined || attempt === portAttempts) {
+        throw new StepError(
+          config.port === undefined
+            ? `${portAttempts} random ports were taken.`
+            : `Port ${config.port} is taken.`,
+          { log: log.tail() },
+        );
+      }
+    }
+  }
+
+  async #waitUntilReady(
+    directory: InstanceDirectory,
+    server: ServerProcess,
+    client: BootstrapClient,
+    deadline: number,
+  ): Promise<"ready" | "port taken"> {
+    const config = this.#config;
+    let lastProblem = "the server did not report that it is ready";
+    for (;;) {
+      this.#checkAbort();
+      if (server.exited()) {
+        const spawnError = server.spawnError();
+        if (spawnError !== undefined) {
+          throw new StepError(`Could not start postgres: ${describeError(spawnError)}`, {}, {
+            cause: spawnError,
+          });
+        }
+        const exit = await server.exit;
+        if (server.portTaken()) return "port taken";
+        throw new StepError(`The server exited with ${describeExit(exit)} before it was ready.`, {
+          exitCode: exit.code ?? undefined,
+          signal: exit.signal ?? undefined,
+          log: this.#log?.tail(),
+        });
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw new StepError(
+          `The server was not ready within ${config.timeouts.startup} ms: ${lastProblem}.`,
+          { log: this.#log?.tail() },
+        );
+      }
+      const status = await readPostmasterStatus(directory.data);
+      if (status !== undefined && status.pid === server.child.pid && status.status === "ready") {
+        this.#phase = "ready";
+        // The identity check: a server that is not ours fails the login or reports another data directory.
+        try {
+          const reported =
+            (await runSql(client, "SELECT current_setting('data_directory');\n",
+              Math.min(remaining, config.timeouts.bootstrap), config.signal)).trim();
+          if (reported === directory.data) return "ready";
+          lastProblem = `the server on port ${this.#port} reports the data directory ${reported}`;
+        } catch (error) {
+          this.#checkAbort();
+          lastProblem = error instanceof SqlError ? error.message : describeError(error);
+        }
+      }
+      try {
+        await delay(pollInterval, undefined, { signal: config.signal });
+      } catch {
+        this.#checkAbort();
+      }
+    }
+  }
+
+  #checkAbort(): void {
+    this.#config.signal?.throwIfAborted();
+  }
+
+  #sqlFailure(message: string, error: unknown): StepError {
+    return new StepError(`${message} ${describeError(error)}`, {
+      exitCode: error instanceof SqlError ? error.exitCode : undefined,
+      log: error instanceof SqlError ? error.output : undefined,
+    }, { cause: error });
+  }
+
+  /**
+   * Stops the server and deletes the directory, then returns the error to reject with: the abort reason, or a
+   * `StartError` for the failed phase. A failed cleanup turns it into an `AggregateError` with the original first.
+   */
+  async #fail(error: unknown): Promise<unknown> {
+    const config = this.#config;
+    const aborted = config.signal?.aborted === true;
+    const failure = error instanceof StepError ? error : undefined;
+    let keep = config.keepDirectory;
+    let cleanupError: unknown;
+    try {
+      const server = this.#server;
+      if (server !== undefined && !server.exited()) {
+        const exit = await stopServerProcess(server, config.timeouts.stop);
+        if (exit === undefined) {
+          keep = true;
+          if (this.#log !== undefined) void closeLogOnExit(server, this.#log);
+          // An aborted start rejects with the abort reason, so this message is where the caller finds the directory.
+          throw new Error(
+            `The server did not stop within two steps of ${config.timeouts.stop} ms; `
+              + `its directory is kept: ${this.#directory?.path ?? "unknown"}`,
+          );
+        }
+      }
+      await this.#log?.close();
+      if (this.#directory !== undefined && !keep) await deleteInstanceDirectory(this.#directory);
+    } catch (problem) {
+      keep = true;
+      cleanupError = problem;
+    }
+    const original = aborted
+      ? config.signal.reason
+      : new StartError(
+        failure?.message ?? `Could not start PostgreSQL: ${describeError(error)}`,
+        {
+          phase: this.#phase,
+          exitCode: failure?.details.exitCode,
+          signal: failure?.details.signal,
+          log: failure?.details.log ?? this.#log?.tail() ?? "",
+          directory: keep ? this.#directory?.path : undefined,
+        },
+        { cause: failure === undefined ? error : failure.cause },
+      );
+    if (cleanupError === undefined) return original;
+    return new AggregateError([original, cleanupError],
+      `Starting PostgreSQL failed, and cleaning up failed too: ${describeError(cleanupError)}`);
+  }
+}

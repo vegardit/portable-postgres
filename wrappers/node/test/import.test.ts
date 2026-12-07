@@ -94,9 +94,13 @@ test("importing the built package has no side effects", async () => {
     };
     assert.deepEqual(report.exports, [
       "InstallError",
+      "StartError",
+      "StopError",
       "UnsupportedPlatformError",
       "openInstallation",
+      "startPostgres",
       "targets",
+      "withPostgres",
     ]);
     assert.deepEqual(report.calls, [], "process, network or file-writing calls during import");
     assert.deepEqual(report.listeners, [], "process event listeners added during import");

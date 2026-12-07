@@ -9,10 +9,20 @@
  * Public API of `@vegardit/portable-postgres`. Importing it has no side effects: it starts no process, opens no
  * handle or connection, installs no signal or exit handler, and writes no file.
  */
-export { InstallError, UnsupportedPlatformError } from "./errors.ts";
+export {
+  InstallError,
+  StartError,
+  type StartPhase,
+  StopError,
+  UnsupportedPlatformError,
+} from "./errors.ts";
 export {
   type Installation,
   openInstallation,
   type OpenInstallationOptions,
 } from "./installation.ts";
+export type { ConnectionConfig, PostgresInstance } from "./instance.ts";
+export type { LocaleOptions, LoopbackHost, StartOptions, StartTimeouts } from "./options.ts";
 export { type Target, targets } from "./platform.ts";
+export type { ServerExit } from "./server.ts";
+export { startPostgres, withPostgres } from "./start.ts";

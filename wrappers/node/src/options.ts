@@ -1,0 +1,388 @@
+/*
+ * SPDX-FileCopyrightText: © Vegard IT GmbH (https://vegardit.com)
+ * SPDX-FileContributor: Sebastian Thomschke
+ * SPDX-License-Identifier: Apache-2.0
+ * SPDX-ArtifactOfProjectHomePage: https://github.com/vegardit/portable-postgres
+ */
+
+/** The options of `startPostgres`, and their checks and defaults. Every check runs before anything is created. */
+import { randomBytes } from "node:crypto";
+import { tmpdir } from "node:os";
+import { resolve } from "node:path";
+import type { Installation } from "./installation.ts";
+import { hasControlCharacter, isRecord } from "./util.ts";
+
+/** The loopback addresses that the server may listen on. */
+export type LoopbackHost = "127.0.0.1" | "::1";
+
+export interface StartOptions {
+  /**
+   * The extracted installation to run: its root directory, or the result of `openInstallation`. Either way the start
+   * opens it again from its root and checks its manifest. The wrapper never writes to it.
+   */
+  readonly installation?: Installation | string | undefined;
+  /** Loopback address that the server listens on and every client uses. Default `"127.0.0.1"`. */
+  readonly host?: LoopbackHost | undefined;
+  /** Default: a random port from 16384 to 49151, and another one when it is taken (up to four tries). */
+  readonly port?: number | undefined;
+  /**
+   * Bootstrap superuser. Default `"postgres"`. At most 63 bytes in UTF-8, no control characters, none of `"`,
+   * `$`, `'` and `\`, which PostgreSQL refuses in the name of the bootstrap superuser, neither `"none"` nor
+   * `"public"`, which PostgreSQL reserves, and none of `ENCODING`, `LC_COLLATE`, `LC_CTYPE`, `DATLOCALE`, `ICU_RULES`
+   * and `LOCALE_PROVIDER`, which initdb replaces in it.
+   */
+  readonly user?: string | undefined;
+  /**
+   * Default: 32 random bytes, base64url-encoded. No control characters, and not a text that PostgreSQL stores as a
+   * ready-made hash: `md5` followed by 32 lowercase hex digits, or anything that starts with `SCRAM-SHA-256$`.
+   */
+  readonly password?: string | undefined;
+  /** Created after the start unless it is `"postgres"`. Default `"postgres"`. At most 63 bytes, no control characters. */
+  readonly database?: string | undefined;
+  /** Default `"disposable"`: `fsync = off`, so a crash of the host can lose the data. `"durable"` keeps PostgreSQL's default. */
+  readonly durability?: "disposable" | "durable" | undefined;
+  /** How initdb creates the cluster. Default: UTF-8, locale C, the builtin provider with its locale C.UTF-8. */
+  readonly locale?: LocaleOptions | undefined;
+  /**
+   * Parent of the instance directory, which the start creates and owns. Default `os.tmpdir()`. Use a directory that
+   * only you can write to, or one with the sticky bit such as `/tmp`: whoever can rename entries in it can make the
+   * wrapper delete one of your directories.
+   */
+  readonly directory?: string | undefined;
+  /**
+   * Keep the instance directory for diagnosis, not persistence: after `stop()`, and after a failed or aborted start.
+   * A failed start names it in `StartError.directory`. The directory holds the password in its private `pgpass`
+   * file. Default `false`.
+   */
+  readonly keepDirectory?: boolean | undefined;
+  /** Deadlines in milliseconds, each at most 2147483647 (about 24.8 days), the longest timer of Node.js. */
+  readonly timeouts?: StartTimeouts | undefined;
+  /**
+   * Aborting during the start stops what was started, deletes the instance directory unless `keepDirectory` is set,
+   * and rejects with `signal.reason`. If the cleanup fails, for example because the server does not stop, it rejects
+   * with an `AggregateError` of the reason and the cleanup error, which names the directory or a path in it. An abort
+   * that comes after a step has already failed does not replace that failure.
+   */
+  readonly signal?: AbortSignal | undefined;
+  /**
+   * Receives each line of initdb's and the server's output; a line longer than 16 KiB is cut and marked ` [cut]`. The
+   * server's output is also written whole to the instance's `server.log`, and a failed start's error carries the last
+   * 16 KiB of the failed program's output. Where initdb prints the statement that sets the password, the rest of the
+   * line is replaced with `[hidden]`, so no line contains the password. Errors thrown by the callback are ignored.
+   */
+  readonly onLog?: ((line: string, source: "initdb" | "server") => void) | undefined;
+}
+
+export interface LocaleOptions {
+  /** A PostgreSQL encoding name, which PostgreSQL reads in any letter case. Default `"utf8"`. */
+  readonly encoding?: string | undefined;
+  /** initdb's `--locale`, the operating system locale of the cluster. Default `"C"`. */
+  readonly locale?: string | undefined;
+  /** Default `"builtin"`. `"icu"` needs `icuLocale`. */
+  readonly provider?: "builtin" | "libc" | "icu" | undefined;
+  /** The locale of the builtin provider, for example `"PG_UNICODE_FAST"`. Default `"C.UTF-8"`. */
+  readonly builtinLocale?: string | undefined;
+  /** The ICU locale, for example `"und"` or `"de-DE"`. Only with the provider `"icu"`, which requires it. */
+  readonly icuLocale?: string | undefined;
+}
+
+export interface StartTimeouts {
+  /** initdb. Default 60000. */
+  readonly initdb?: number | undefined;
+  /** Starting the server until it answers, for every port it tries together. Default 30000. */
+  readonly startup?: number | undefined;
+  /** Each SQL statement that the wrapper runs, such as creating the database. Default 10000. */
+  readonly bootstrap?: number | undefined;
+  /** Each step of a stop: the fast shutdown, then the immediate one. Default 10000. */
+  readonly stop?: number | undefined;
+}
+
+/** The checked options, with every default applied. */
+export interface StartConfig {
+  readonly installationRoot: string;
+  readonly host: LoopbackHost;
+  readonly port: number | undefined;
+  readonly user: string;
+  readonly password: string;
+  readonly database: string;
+  readonly durability: "disposable" | "durable";
+  readonly locale: {
+    readonly encoding: string;
+    readonly locale: string;
+    readonly provider: "builtin" | "libc" | "icu";
+    readonly builtinLocale: string | undefined;
+    readonly icuLocale: string | undefined;
+  };
+  readonly directory: string;
+  readonly keepDirectory: boolean;
+  readonly timeouts: {
+    readonly initdb: number;
+    readonly startup: number;
+    readonly bootstrap: number;
+    readonly stop: number;
+  };
+  readonly signal: AbortSignal | undefined;
+  readonly onLog: ((line: string, source: "initdb" | "server") => void) | undefined;
+}
+
+const optionNames: ReadonlySet<string> = new Set([
+  "installation",
+  "host",
+  "port",
+  "user",
+  "password",
+  "database",
+  "durability",
+  "locale",
+  "directory",
+  "keepDirectory",
+  "timeouts",
+  "signal",
+  "onLog",
+]);
+const localeNames: ReadonlySet<string> = new Set([
+  "encoding",
+  "locale",
+  "provider",
+  "builtinLocale",
+  "icuLocale",
+]);
+const timeoutNames: ReadonlySet<string> = new Set(["initdb", "startup", "bootstrap", "stop"]);
+
+/** PostgreSQL truncates longer names without an error (NAMEDATALEN 64, including the terminator). */
+const maxNameBytes = 63;
+
+/** The longest timer of Node.js; a longer one fires after 1 ms. */
+const maxTimeout = 2_147_483_647;
+
+/** Checks the options and applies the defaults; throws `TypeError` for the first invalid option. */
+export function startConfig(given: unknown): StartConfig {
+  const options = given ?? {};
+  if (!isRecord(options)) throw new TypeError("The start options must be an object.");
+  refuseUnknown(options, optionNames, "start option");
+  const installationRoot = installationOption(options["installation"]);
+  const locale = localeOption(options["locale"]);
+  const timeouts = timeoutsOption(options["timeouts"]);
+  const signal = options["signal"];
+  if (signal !== undefined && !(signal instanceof AbortSignal)) {
+    throw new TypeError("signal must be an AbortSignal.");
+  }
+  const onLog = options["onLog"];
+  if (onLog !== undefined && typeof onLog !== "function") {
+    throw new TypeError("onLog must be a function.");
+  }
+  const callback = onLog as StartConfig["onLog"];
+  return {
+    installationRoot,
+    host: oneOf(options["host"], ["127.0.0.1", "::1"], "host") ?? "127.0.0.1",
+    port: portOption(options["port"]),
+    user: userOption(options["user"]) ?? "postgres",
+    password: passwordOption(options["password"]) ?? randomBytes(32).toString("base64url"),
+    database: nameOption(options["database"], "database") ?? "postgres",
+    durability: oneOf(options["durability"], ["disposable", "durable"], "durability")
+      ?? "disposable",
+    locale,
+    directory: resolve(textOption(options["directory"], "directory") ?? tmpdir()),
+    keepDirectory: booleanOption(options["keepDirectory"], "keepDirectory") ?? false,
+    timeouts,
+    signal,
+    // An error thrown by the caller's callback must break neither the start nor the server's log.
+    onLog: callback === undefined ? undefined : (line, source) => {
+      try {
+        // The type allows an async callback, which reports its errors through the promise it returns.
+        const result: unknown = callback(line, source);
+        // A promise of another JavaScript context or of a promise library is no instance of this context's Promise;
+        // its then method is what makes it one.
+        if (typeof result === "object" && result !== null && "then" in result
+          && typeof result.then === "function")
+        {
+          Promise.resolve(result).catch(() => {});
+        }
+      } catch {
+        // Ignored, as the option's documentation says.
+      }
+    },
+  };
+}
+
+/** Checks a database or role name that SQL statements of the wrapper quote. */
+export function checkName(value: unknown, label: string): string {
+  const name = nameOption(value, label);
+  if (name === undefined) throw new TypeError(`${label} must be a non-empty string.`);
+  return name;
+}
+
+function installationOption(value: unknown): string {
+  if (value === undefined) {
+    throw new TypeError(
+      "Pass installation: the directory of an extracted portable-postgres archive, or the result of "
+        + "openInstallation.",
+    );
+  }
+  const root = isRecord(value) ? value["root"] : value;
+  const text = textOption(root, "installation");
+  if (text === undefined) throw new TypeError("installation must name a directory.");
+  return text;
+}
+
+function localeOption(value: unknown): StartConfig["locale"] {
+  if (value !== undefined && !isRecord(value)) throw new TypeError("locale must be an object.");
+  const locale = value ?? {};
+  refuseUnknown(locale, localeNames, "locale option");
+  const provider = oneOf(locale["provider"], ["builtin", "libc", "icu"], "locale.provider")
+    ?? "builtin";
+  const builtinLocale = textOption(locale["builtinLocale"], "locale.builtinLocale");
+  const icuLocale = textOption(locale["icuLocale"], "locale.icuLocale");
+  if (builtinLocale !== undefined && provider !== "builtin") {
+    throw new TypeError('locale.builtinLocale needs the provider "builtin".');
+  }
+  if (icuLocale !== undefined && provider !== "icu") {
+    throw new TypeError('locale.icuLocale needs the provider "icu".');
+  }
+  if (provider === "icu" && icuLocale === undefined) {
+    throw new TypeError('The provider "icu" needs locale.icuLocale, for example "und".');
+  }
+  return {
+    encoding: textOption(locale["encoding"], "locale.encoding") ?? "utf8",
+    locale: textOption(locale["locale"], "locale.locale") ?? "C",
+    provider,
+    builtinLocale: provider === "builtin" ? builtinLocale ?? "C.UTF-8" : undefined,
+    icuLocale,
+  };
+}
+
+function timeoutsOption(value: unknown): StartConfig["timeouts"] {
+  if (value !== undefined && !isRecord(value)) throw new TypeError("timeouts must be an object.");
+  const timeouts = value ?? {};
+  refuseUnknown(timeouts, timeoutNames, "timeout");
+  const milliseconds = (name: string, fallback: number): number => {
+    const given = timeouts[name];
+    if (given === undefined) return fallback;
+    if (typeof given !== "number" || !Number.isFinite(given) || given <= 0 || given > maxTimeout) {
+      throw new TypeError(
+        `timeouts.${name} must be a positive number of milliseconds, at most ${maxTimeout}.`,
+      );
+    }
+    return given;
+  };
+  return {
+    initdb: milliseconds("initdb", 60_000),
+    startup: milliseconds("startup", 30_000),
+    bootstrap: milliseconds("bootstrap", 10_000),
+    stop: milliseconds("stop", 10_000),
+  };
+}
+
+function portOption(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 65_535) {
+    throw new TypeError("port must be an integer from 1 to 65535.");
+  }
+  return value;
+}
+
+/**
+ * The template keywords that PostgreSQL 18's initdb replaces by substring search after it has written the bootstrap
+ * superuser's name into the template (`bootstrap_template1` in `initdb.c`). Check them with each major version.
+ */
+const initdbKeywords = [
+  "ENCODING",
+  "LC_COLLATE",
+  "LC_CTYPE",
+  "DATLOCALE",
+  "ICU_RULES",
+  "LOCALE_PROVIDER",
+];
+
+function userOption(value: unknown): string | undefined {
+  const user = nameOption(value, "user");
+  // The bootstrap superuser owns the extensions that initdb installs, and PostgreSQL refuses these characters
+  // in an extension owner's name, which it pastes into extension scripts.
+  if (user !== undefined && /["$'\\]/.test(user)) {
+    throw new TypeError(
+      "user must not contain \", $, ' or \\; PostgreSQL refuses them in the bootstrap superuser.",
+    );
+  }
+  // initdb sets the password with ALTER USER, which PostgreSQL refuses for these names.
+  if (user === "none" || user === "public") {
+    throw new TypeError('user must not be "none" or "public", which PostgreSQL reserves.');
+  }
+  // initdb would create the role under another name, and its ALTER USER would then name a role that does not exist.
+  const keyword = user === undefined ? undefined : initdbKeywords.find(word => user.includes(word));
+  if (keyword !== undefined) {
+    throw new TypeError(
+      `user must not contain ${keyword}: initdb replaces it in the bootstrap superuser's name.`,
+    );
+  }
+  return user;
+}
+
+function passwordOption(value: unknown): string | undefined {
+  const password = textOption(value, "password");
+  // PostgreSQL takes a password of these forms for a hash that it stores as it is, so nobody could log in with it.
+  if (password !== undefined
+    && (/^md5[0-9a-f]{32}$/.test(password) || password.startsWith("SCRAM-SHA-256$")))
+  {
+    throw new TypeError(
+      "password must not look like a hash that PostgreSQL stores: md5 and 32 hex digits, or SCRAM-SHA-256$.",
+    );
+  }
+  return password;
+}
+
+function nameOption(value: unknown, label: string): string | undefined {
+  const name = textOption(value, label);
+  if (name !== undefined && Buffer.byteLength(name) > maxNameBytes) {
+    throw new TypeError(
+      `${label} must have at most ${maxNameBytes} bytes in UTF-8; PostgreSQL would cut it.`,
+    );
+  }
+  return name;
+}
+
+function textOption(value: unknown, label: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value === "") {
+    throw new TypeError(`${label} must be a non-empty string.`);
+  }
+  if (hasControlCharacter(value)) {
+    throw new TypeError(`${label} must not contain control characters.`);
+  }
+  // UTF-8 encoding turns an unpaired surrogate into U+FFFD, so the server would see another name or password.
+  if (!value.isWellFormed()) {
+    throw new TypeError(`${label} must be valid Unicode, without an unpaired surrogate.`);
+  }
+  return value;
+}
+
+function booleanOption(value: unknown, label: string): boolean | undefined {
+  if (value !== undefined && typeof value !== "boolean") {
+    throw new TypeError(`${label} must be a boolean.`);
+  }
+  return value;
+}
+
+function oneOf<const T extends string>(
+  value: unknown,
+  allowed: readonly T[],
+  label: string,
+): T | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !(allowed as readonly string[]).includes(value)) {
+    throw new TypeError(
+      `${label} must be one of ${allowed.map(item => JSON.stringify(item)).join(", ")}.`,
+    );
+  }
+  return value as T;
+}
+
+function refuseUnknown(
+  record: Record<string, unknown>,
+  known: ReadonlySet<string>,
+  label: string,
+): void {
+  const unknown = Object.keys(record).filter(key => !known.has(key));
+  if (unknown.length > 0) {
+    throw new TypeError(`Unknown ${label}${unknown.length > 1 ? "s" : ""}: ${unknown.join(", ")}.`);
+  }
+}

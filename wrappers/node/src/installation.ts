@@ -24,6 +24,7 @@ import {
 import { InstallError } from "./errors.ts";
 import { caseFoldKey, payloadPathProblem } from "./paths.ts";
 import { hostTarget, type Target, targets } from "./platform.ts";
+import { describeError, isRecord } from "./util.ts";
 
 /** The manifest at the installation root. */
 export const manifestName = "native-artifact.json";
@@ -662,14 +663,4 @@ async function forEachLimited<T>(
     for (let item = items[next++]; item !== undefined; item = items[next++]) await work(item);
   };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function describeError(error: unknown): string {
-  const code = (error as { code?: unknown } | null)?.code;
-  const message = error instanceof Error ? error.message : String(error);
-  return typeof code === "string" && !message.includes(code) ? `${code}: ${message}` : message;
 }

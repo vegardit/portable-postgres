@@ -322,6 +322,7 @@ Merging into `main` records the approval.
 - `pnpm test`: run build-tool regression tests directly from source with Vitest.
 - `pnpm wrapper:check`: type-check, build and test the Node.js wrapper.
   Set `PORTABLE_POSTGRES_TEST_INSTALLATION` to an extracted release archive to also check a real installation.
+  On Linux and macOS, the tests then also start and stop servers from it, which needs an unprivileged user.
 - `pnpm check`: run the formatting, lint, type, and unit checks, including the wrapper's.
 
 ### Source pins and native builds

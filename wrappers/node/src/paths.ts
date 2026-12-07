@@ -9,6 +9,7 @@
  * The path rules of the native artifact contract (docs/native-artifact.md, "Paths, links, and permissions"),
  * applied to every path that the wrapper reads from a manifest or an archive before it touches the file system.
  */
+import { hasControlCharacter } from "./util.ts";
 
 /** Top-level directories that may hold payload files. */
 const payloadRoots = ["bin", "lib", "share", "notices"] as const;
@@ -32,7 +33,7 @@ export function payloadPathProblem(path: string): string | undefined {
   if (path.length > maxPathLength) {
     return `path longer than ${maxPathLength} characters: ${path.slice(0, 80)}...`;
   }
-  if (/\p{Cc}/u.test(path)) return "control character in path: " + JSON.stringify(path);
+  if (hasControlCharacter(path)) return "control character in path: " + JSON.stringify(path);
   if (/[<>:"\\|?*]/.test(path)) return "unsafe character in path: " + path;
   if (path.startsWith("/")) return "absolute path: " + path;
   const segments = path.split("/");
