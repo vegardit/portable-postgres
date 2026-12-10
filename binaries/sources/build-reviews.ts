@@ -271,7 +271,25 @@ function fenced(text: string): string {
 
 /** The findings of a stopped update as Markdown for the job summary. */
 export function stopSummary(stop: UpdateStoppedError, changes: readonly SourceChange[]): string {
-  const lines = ["### Source update needs a review", ""];
+  const lines = [
+    "### Action needed by a maintainer: review this source update",
+    "",
+    "The updater could not carry the license review forward, so it proposed no review files."
+    + " Nobody else has to act, and the pull request stays open until a maintainer does one of these:",
+    "",
+    "- **Accept the changes:** complete the review files on this pull request, as described under"
+    + ' "Updating license and host evidence in your PR" in `CONTRIBUTING.md`.',
+    // An assessment accepts findings of the rules, not a difference outside them.
+    ...stop.reasons.length > 0
+      ? [
+        "- **Accept a license change of one archive for the updater:** record an assessment."
+        + " It covers only some findings, for example not a new copyright holder; see"
+        + ' "Reviewing an update from the bot" in `docs/maintaining.md`.',
+      ]
+      : [],
+    "- **Reject the update:** close the pull request.",
+    "",
+  ];
   if (stop.reasons.length > 0) {
     lines.push("These changes need a license decision:", "",
       ...stop.reasons.map(reason => "- " + reason), "");

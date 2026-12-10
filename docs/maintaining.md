@@ -8,7 +8,9 @@ For setup, platform build commands and preparing a pull request, see [Contributi
 Merging into `main` records our approval of the change, including its license and host evidence.
 For a documentation-only change, review the text and the documentation checks.
 For a change to the native distribution, review the CI results and decide whether the evidence covers what we will ship.
-For a pull request from the [source updater](#operating-the-source-updater) into `main`, a successful native Build is approval to merge.
+For a pull request from the [source updater](#operating-the-source-updater) into `main`,
+a successful native Build is approval to merge when its job **Compare targets** ran the step **Check: tracked source reviews**.
+Without that step, the updater has yet to update the pull request, and the Build of its next commit decides.
 
 ### Check the native build
 
@@ -21,7 +23,9 @@ for a pull request that changes the wrapper or its inputs and for every merge gr
 - **Target tests.** The jobs test the extracted archives on their target platforms.
   They restore gzip and LZ4 dumps and use the bundled `pg_verifybackup` to check compressed base backups against their manifests.
 - **Release validation.** Each job uploads its candidate and review evidence before running release validation.
-  A pending license or host review fails the job.
+  A pending license or host review fails the job and names who has to do what.
+  On a pull request of the source updater it fails nothing: the job notes it in the step
+  **Pending: license review**, and the cross-target comparison decides.
 - **Cross-target comparison.** CI requires a manifest for every target and checks for differences in the PostgreSQL version,
   source pins, extension versions and extension files.
   To investigate locally, download the `manifest-<target>` artifacts into separate directories named for each artifact.
@@ -67,8 +71,12 @@ The finalizer uses a separate token with pull request write access to update the
 
 Build compares all six targets and prepares any supported review-file changes.
 A completed Build on `dependencies/sources` triggers [Merge source updates](../.github/workflows/merge-source-updates.yml).
-It publishes those files on the bot's pull request when the only failures concern release review.
-The new commit runs the full Build again.
+It publishes those files on the bot's pull request when the Build passed and proposed them.
+Such a Build is green although its reviews are pending.
+The updater never merges it, and nobody should merge it by hand: the new commit runs the full Build again.
+A pending review alone never fails a Build of the bot's pull request into `main`.
+For another base branch it fails as for any other change, and the maintainer who started the run updates the review files.
+When an update stops, the failing step says who has to act and how.
 Once the native Build passes, the App rechecks the live PR and pushes the tested head commit to `main`.
 When the push connects, Git checks that the PR branch still points to the tested commit.
 When the server applies the update, it advances `main` only from the tested base to that commit.
@@ -159,7 +167,8 @@ The native build checks that the sources CMake lists for the LZ4 shared library 
 For the Apache-only TimescaleDB build, it checks the listed translation units for `tsl/` paths and Timescale License declarations.
 
 If an update stops, the step **Prepare: source update reviews** of the comparison job fails.
-Its log and the job summary list the reasons of all sources and all targets, with the text diff of each changed license text.
+Its log and the job summary say what a maintainer can do,
+and list the reasons of all sources and all targets, with the text diff of each changed license text.
 Findings that need a license decision are listed separately from differences that the updater cannot carry forward at all,
 such as an unexplained payload file.
 Such a difference ends the check of its target, so that target can have further findings after it is resolved.

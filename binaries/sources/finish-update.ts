@@ -24,37 +24,35 @@ import {
 
 type Job = { name: string; conclusion: string; steps: Array<{ name: string; conclusion: string }> };
 
+/**
+ * The steps of the Build workflow that run only for an unfinished Build of the updater's branch: in a
+ * target's job when its review is pending, and in the comparison when the updater has to publish review
+ * files or new pins. Neither fails anything there, so these steps are how this workflow tells such a Build
+ * from a finished one.
+ */
+export const pendingReviewStep = "Pending: license review";
+export const pendingReviewFilesStep = "Pending: update by the source updater";
+/** The comparison's check that no target has a pending review; it runs when the updater has nothing to publish. */
+export const trackedReviewsStep = "Check: tracked source reviews";
+
 export function nativeResult(jobs: readonly Job[]): "green" | "review" | undefined {
   const job = (name: string): Job | undefined => jobs.find(item => item.name === name);
-  const reviewed = (item: Job | undefined, stepName: string): boolean =>
-    item?.conclusion === "failure"
-    && item.steps.some(step => step.name === stepName && step.conclusion === "failure")
-    && item.steps.every(step =>
-      step.name === stepName || ["success", "skipped"].includes(step.conclusion)
-    );
+  const ran = (item: Job | undefined, stepName: string): boolean =>
+    item?.steps.some(step => step.name === stepName && step.conclusion === "success") === true;
+  if (jobs.some(item => !["success", "skipped"].includes(item.conclusion))) return undefined;
   const compare = job("Compare targets");
-  let failed = reviewed(compare, "Check: tracked source reviews");
-  if ((!failed && compare?.conclusion !== "success")
-    || job("Select native checks")?.conclusion !== "success") return undefined;
+  if (compare?.conclusion !== "success" || job("Select native checks")?.conclusion !== "success"
+    || job("Native release readiness")?.conclusion !== "success") return undefined;
+  const proposed = ran(compare, pendingReviewFilesStep);
   for (const target of artifactTargets) {
     const item = job("Build (" + target + ")");
-    if (item?.conclusion === "success"
-      && item.steps.some(step =>
-        step.name === "Check: release review" && step.conclusion === "success"
-      )) continue;
-    if (!reviewed(item, "Check: release review")) return undefined;
-    failed = true;
+    if (item?.conclusion !== "success" || !ran(item, "Check: release review")) return undefined;
+    // Only proposed review files finish a pending review.
+    if (ran(item, pendingReviewStep) && !proposed) return undefined;
   }
-  if (job("Native release readiness")?.conclusion !== (failed ? "failure" : "success")) {
-    return undefined;
-  }
-  if (jobs.some(item =>
-    !["success", "skipped"].includes(item.conclusion)
-    && !(failed
-      && (item.name === "Native release readiness" || item.name === "Compare targets"
-        || artifactTargets.some(t => item.name === "Build (" + t + ")")))
-  )) return undefined;
-  return failed ? "review" : "green";
+  if (proposed) return "review";
+  // A target's job reports a pending review itself. Merging also needs the verdict over all six manifests.
+  return ran(compare, trackedReviewsStep) ? "green" : undefined;
 }
 
 type Pull = {
@@ -161,7 +159,7 @@ export async function finish(mode: string, repository: string = root): Promise<v
         endpoint + "/actions/runs/" + runId + "/jobs?per_page=100"),
     ) as Array<{ jobs: Job[] }>;
     const result = nativeResult(pages.flatMap(page => page.jobs));
-    if (!result || process.env["RUN_CONCLUSION"] !== (result === "green" ? "success" : "failure")) {
+    if (!result || process.env["RUN_CONCLUSION"] !== "success") {
       console.log("This Build did not complete all native checks through release review.");
       return;
     }
@@ -175,7 +173,7 @@ export async function finish(mode: string, repository: string = root): Promise<v
     if (parent === current.base.sha && testedBase === parent) {
       const updated = (await proposedReviews(output)).size > 0;
       if (result === "review" && !updated) {
-        throw new Error("No review update explains the failed Build");
+        throw new Error("The Build announced review files but proposed none");
       }
       if (result === "green" && updated) {
         throw new Error("Green Build unexpectedly contains a pending review update");

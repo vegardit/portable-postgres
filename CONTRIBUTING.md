@@ -306,7 +306,7 @@ Update the file for each affected target on your pull request.
    For local verification, rebuild the installation and run `pnpm binaries:validate <target> <installation>`.
 
 The maintainer reviewing your pull request decides whether the evidence covers the change.
-For [automated source updates](docs/maintaining.md#operating-the-source-updater), the successful native Build supplies approval.
+For [automated source updates](docs/maintaining.md#operating-the-source-updater), the successful native Build of the commit that contains the review files supplies approval.
 Merging into `main` records the approval.
 
 ## Development commands

@@ -389,10 +389,20 @@ jobs:
           retention-days: 14
 
       - name: "Check: release review"
+        id: review
         env:
           TARGET: ${{ matrix.target }}
           INSTALLATION: ${{ steps.archive.outputs.installation }}
+          # The source updater writes the review files of its own pull request after this Build. A pending
+          # review does not fail the job on its branch: the comparison of all targets decides and reports,
+          # also when a person pushed to that branch.
+          REVIEW_BY_UPDATER: ${{ github.event_name == 'pull_request' && github.head_ref == 'dependencies/sources' && github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository && !env.ACT }}
         run: pnpm binaries:validate "$TARGET" "$INSTALLATION"
+
+      # The finalizer of source updates reads this step by its name to tell a pending review from a finished one.
+      - name: "Pending: license review"
+        if: steps.review.outputs.pending == 'true'
+        run: echo 'Nothing to do in this job. The job "Compare targets" of this run says whether anyone has to act.'
 
   ###########################################################
   compare:
@@ -400,6 +410,7 @@ jobs:
     name: Compare targets
     needs: build
     # A pending review fails its build job only after the manifest upload, so the comparison still runs then.
+    # On the source updater's pull request it fails nothing there, and this job decides.
     if: ${{ !cancelled() && needs.build.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -470,15 +481,19 @@ jobs:
           overwrite: true
           if-no-files-found: error
 
+      # The finalizer of source updates reads this step by its name to know that it has to publish review
+      # files, or new pins when main has moved on.
+      # A failed target job needs a person first, so nothing is promised then.
+      - name: "Pending: update by the source updater"
+        if: steps.sources.outputs.changed == 'true' && needs.build.result == 'success'
+        run: echo "No action needed. The source updater updates this pull request, and it is built again."
+
       - name: "Check: tracked source reviews"
-        if: steps.sources.outputs.changed != ''
+        # Without proposed review files nothing finishes a pending review, whatever kind of change this is.
+        if: ${{ steps.sources.outputs.changed != 'true' && !env.ACT }}
         env:
-          CHANGED: ${{ steps.sources.outputs.changed }}
-        run: |
-          if [[ $CHANGED == true ]]; then
-            echo "The source updater must publish the measured review files and rebuild this PR."
-            exit 1
-          fi
+          MANIFESTS: ${{ runner.temp }}/manifests
+        run: node binaries/validate.ts reviewed "$MANIFESTS"
 
   ###########################################################
   wrapper:
@@ -517,6 +532,8 @@ jobs:
           if [[ $native == true && $wrapper == true ]]; then
             exit 0
           fi
-          echo "Checks failed: scope=$SCOPE native=$NATIVE docs=$DOCS build=$BUILD compare=$COMPARE" \
+          echo "This job only sums up the other jobs of this run. There is nothing to fix here."
+          echo "Open the jobs that failed. Their logs say what went wrong and, for a license review, who has to act."
+          echo "Results: scope=$SCOPE native=$NATIVE docs=$DOCS build=$BUILD compare=$COMPARE" \
             "wrapper=$WRAPPER_SELECTED/$WRAPPER"
           exit 1

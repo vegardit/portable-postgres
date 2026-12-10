@@ -879,6 +879,20 @@ export function payloadHashes(manifest: Pick<ArtifactManifest, "files">): Map<st
   );
 }
 
+/** What of a manifest's review is not verified, or `undefined` when the review is finished. */
+export function pendingReview(
+  manifest: Pick<ArtifactManifest, "licenseInventory" | "hostRequirements">,
+): string[] | undefined {
+  const pending = manifest.licenseInventory.components.filter(component =>
+    component.status !== "verified"
+  ).map(component => component.id);
+  if (manifest.hostRequirements === null) pending.push("host requirements");
+  // The schema accepts a verified inventory with a pending component, which is not a finished review.
+  return manifest.licenseInventory.status === "verified" && pending.length === 0
+    ? undefined
+    : pending;
+}
+
 function validateLicenses(manifest: ArtifactManifest, images: string[]): void {
   if (manifest.licenseInventory.status !== "verified") {
     const pending = manifest.licenseInventory.components.filter(component =>

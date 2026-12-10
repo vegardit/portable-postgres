@@ -6,12 +6,15 @@
  */
 
 /** Checks that review drafts cover every shipped file and that tracked reviews reach the release gate. */
-import { writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  artifactManifestName,
   type ArtifactTarget,
   type HostEvidence,
+  pendingReview,
   ReviewPendingError,
   validateArtifact,
 } from "../binaries/artifact/artifact.ts";
@@ -20,6 +23,7 @@ import {
   draftReview,
   mergeReview,
   parseReview,
+  pendingReviewAdvice,
   readTrackedReview,
   releaseReviewGap,
   type Review,
@@ -27,6 +31,8 @@ import {
   reviewFileFor,
 } from "../binaries/artifact/review.ts";
 import { noticeSignatureExamples } from "../binaries/artifact/notice-scan.ts";
+import { artifactTargets } from "../binaries/artifact/runtime-layout.ts";
+import { root } from "../binaries/paths.ts";
 import { sources } from "../binaries/sources/sources.ts";
 import {
   complete,
@@ -66,6 +72,35 @@ async function windowsDraft(
   await createCandidate(installation, "windows-x64", { hostEvidence: evidence });
   return draftReview(installation, "windows-x64");
 }
+
+it("tells who has to act on a pending review", () => {
+  // A person can also push to the updater's branch, so a target's job leaves the verdict to the comparison.
+  const byUpdater = pendingReviewAdvice("linux-x64-musl", ["openssl", "pgvector"], "updater");
+  expect(byUpdater).toContain("Nothing to do in this job");
+  expect(byUpdater).toContain('"Compare targets"');
+  expect(byUpdater).toContain("openssl, pgvector");
+  const byAuthor = pendingReviewAdvice("linux-x64-musl", ["openssl"], "ci");
+  expect(byAuthor).toContain("Action needed by the author of this change");
+  expect(byAuthor).toContain("Download the artifact review-draft-linux-x64-musl");
+  // Only a hosted run has that artifact.
+  expect(pendingReviewAdvice("linux-x64-musl", ["openssl"], "local"))
+    .toContain("pnpm binaries:review linux-x64-musl");
+  expect(byAuthor).toContain("binaries/linux/review-x64-musl.json");
+  expect(byAuthor).toContain('"Updating license and host evidence in your PR" in CONTRIBUTING.md');
+  // A manifest's review is finished only when its inventory and its host requirements are.
+  const inventory = (status: string, component: string) =>
+    ({
+      licenseInventory: { status, components: [{ id: "openssl", status: component }] },
+      hostRequirements: {},
+    }) as unknown as Parameters<typeof pendingReview>[0];
+  expect(pendingReview(inventory("verified", "verified"))).toBeUndefined();
+  expect(pendingReview(inventory("pending", "pending"))).toEqual(["openssl"]);
+  // The schema accepts a verified inventory with a pending component. It is not finished.
+  expect(pendingReview(inventory("verified", "pending"))).toEqual(["openssl"]);
+  expect(pendingReview({ ...inventory("verified", "verified"), hostRequirements: null })).toEqual([
+    "host requirements",
+  ]);
+});
 
 it("requires the licenses of all bundled MinGW runtime contributions", async () => {
   const installation = await directory();
@@ -349,9 +384,71 @@ it(
       files,
     });
     await expect(validateArtifact(release, target)).resolves.toMatchObject({ target });
+
+    // What a build job sees of this: the exit status, the instruction, and the step output.
+    const validate = (args: string[], env: Record<string, string> = {}) => {
+      // A hosted test run has these variables of its own.
+      const inherited = { ...process.env };
+      for (const name of ["GITHUB_ACTIONS", "GITHUB_OUTPUT", "REVIEW_BY_UPDATER", "ACT"]) {
+        delete inherited[name];
+      }
+      return spawnSync(process.execPath, [join(root, "binaries/validate.ts"), ...args], {
+        encoding: "utf8",
+        env: { ...inherited, ...env },
+      });
+    };
+    const local = validate(["release", target, blocked]);
+    expect(local.status).toBe(1);
+    expect(local.stderr).toContain("Action needed by the author of this change");
+    // The draft has to come from the installation that was checked, not from the last local build.
+    expect(local.stderr).toContain("pnpm binaries:review " + target + ' "' + blocked + '"');
+    expect(local.stderr).not.toContain("    at ");
+    expect(validate(["release", target, blocked], { GITHUB_ACTIONS: "true" }).stderr)
+      .toContain("Download the artifact review-draft-" + target);
+    // On the updater's branch the pending review is passed on to the comparison instead of failing.
+    const stepOutput = join(await directory(), "output");
+    await writeFile(stepOutput, "");
+    const deferred = validate(["release", target, blocked], {
+      REVIEW_BY_UPDATER: "true",
+      GITHUB_OUTPUT: stepOutput,
+    });
+    expect(deferred.status).toBe(0);
+    expect(deferred.stderr).toContain('"Compare targets"');
+    await expect(readFile(stepOutput, "utf8")).resolves.toBe("pending=true\n");
+    // Without a step output nothing could pass it on, so it fails.
+    expect(validate(["release", target, blocked], { REVIEW_BY_UPDATER: "true" }).status).toBe(1);
+    // Every other hosted Build has a step output too, and fails without marking anything.
+    await writeFile(stepOutput, "");
+    const hosted = {
+      GITHUB_ACTIONS: "true",
+      REVIEW_BY_UPDATER: "false",
+      GITHUB_OUTPUT: stepOutput,
+    };
+    expect(validate(["release", target, blocked], hosted).status).toBe(1);
+    await expect(readFile(stepOutput, "utf8")).resolves.toBe("");
+    expect(validate(["release", target, release]).status).toBe(0);
+
+    // The comparison names each target whose review is pending, and only those.
+    const downloads = await directory();
+    const manifestOf = async (installation: string) =>
+      JSON.parse(await readFile(join(installation, artifactManifestName), "utf8")) as object;
+    const [finished, open] = await Promise.all([manifestOf(release), manifestOf(blocked)]);
+    const download = async (name: ArtifactTarget, manifest: object) => {
+      await mkdir(join(downloads, "manifest-" + name), { recursive: true });
+      await writeFile(join(downloads, "manifest-" + name, artifactManifestName),
+        JSON.stringify({ ...manifest, target: name }));
+    };
+    for (const name of artifactTargets) await download(name, finished);
+    expect(validate(["reviewed", downloads]).status).toBe(0);
+    await download("linux-x64-musl", open);
+    const unfinished = validate(["reviewed", downloads]);
+    expect(unfinished.status).toBe(1);
+    expect(unfinished.stderr).toContain("update the license review of linux-x64-musl.");
+    expect(unfinished.stderr).toContain("pgvector, hypopg, host requirements");
+    expect(unfinished.stderr).not.toContain("license review of macos-arm64");
   },
-  // Four complete candidates.
-  2 * twoCandidates,
+  // Four complete candidates and eight runs of the command.
+  4 * twoCandidates,
 );
 
 it(

@@ -6,7 +6,7 @@
 /** Exercises source evidence, failed native jobs and stale-base merge recovery without publishing a PR. */
 import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { create } from "tar";
 import { afterEach, expect, it, vi } from "vitest";
@@ -27,7 +27,13 @@ import {
   windowsReceipts,
 } from "../binaries/sources/build-reviews.ts";
 import { requireCurrentReleasePins } from "../binaries/sources/git-pins.ts";
-import { finish, nativeResult } from "../binaries/sources/finish-update.ts";
+import {
+  finish,
+  nativeResult,
+  pendingReviewFilesStep,
+  pendingReviewStep,
+  trackedReviewsStep,
+} from "../binaries/sources/finish-update.ts";
 import { cachedArchivePath, type Source, sources } from "../binaries/sources/sources.ts";
 import { archiveUrl, type Upstream } from "../binaries/sources/update.ts";
 import { refreshedReview, type SourceChange } from "../binaries/sources/update-review.ts";
@@ -52,7 +58,10 @@ function successfulJobs() {
   ].map(name => ({
     name,
     conclusion: "success",
-    steps: [{ name: "Check: release review", conclusion: "success" }],
+    steps: ["Check: release review", trackedReviewsStep].map(step => ({
+      name: step,
+      conclusion: "success",
+    })),
   }));
 }
 
@@ -116,24 +125,54 @@ it("selects exactly one local PR association before checking the updater refs", 
   await expect(readFile(output, "utf8")).resolves.toBe("");
 });
 
-it("requires all six native results and accepts only release-review failures for refresh", () => {
+it("requires all six native results and reads a pending review from its marker steps", async () => {
   const jobs = successfulJobs();
   expect(nativeResult(jobs)).toBe("green");
   expect(nativeResult(jobs.slice(0, -1))).toBeUndefined();
-  jobs[2]!.conclusion = "failure";
+  // A finished Build has also checked the reviews of all targets together.
   const compare = jobs[0]!;
-  compare.conclusion = "failure";
-  compare.steps.push({ name: "Check: tracked source reviews", conclusion: "failure" });
+  const checked = compare.steps.pop()!;
+  expect(nativeResult(jobs)).toBeUndefined();
+  compare.steps.push({ ...checked, conclusion: "skipped" });
+  expect(nativeResult(jobs)).toBeUndefined();
+  compare.steps.at(-1)!.conclusion = "success";
+  expect(nativeResult(jobs)).toBe("green");
+  // A pending review of the updater's pull request fails nothing: a step that only runs then marks it,
+  // and the check of the tracked reviews is skipped.
+  compare.steps.at(-1)!.conclusion = "skipped";
+  compare.steps.push({ name: pendingReviewFilesStep, conclusion: "success" });
   expect(nativeResult(jobs)).toBe("review");
+  const build = jobs.at(-1)!;
+  build.steps.push({ name: pendingReviewStep, conclusion: "success" });
+  expect(nativeResult(jobs)).toBe("review");
+  // A target with a pending review needs proposed review files in the same Build.
+  compare.steps.pop();
+  expect(nativeResult(jobs)).toBeUndefined();
+  compare.steps.push({ name: pendingReviewFilesStep, conclusion: "skipped" });
+  expect(nativeResult(jobs)).toBeUndefined();
+  compare.steps.at(-1)!.conclusion = "success";
+  // Any failure ends the automatic path, as a stopped update does.
   compare.steps.push({ name: "Prepare: source update reviews", conclusion: "failure" });
+  compare.conclusion = "failure";
   expect(nativeResult(jobs)).toBeUndefined();
   compare.steps.pop();
-  const build = jobs.at(-1)!;
-  build.conclusion = "failure";
-  build.steps[0]!.conclusion = "failure";
-  expect(nativeResult(jobs)).toBe("review");
+  compare.conclusion = "success";
   build.steps.push({ name: "Test: native SQL", conclusion: "failure" });
+  build.conclusion = "failure";
   expect(nativeResult(jobs)).toBeUndefined();
+  // The finalizer reads the steps by the names that the Build workflow gives them.
+  const workflow = await readFile(new URL("../.github/workflows/build.yml", import.meta.url),
+    "utf8");
+  for (
+    const name of [
+      pendingReviewStep,
+      pendingReviewFilesStep,
+      trackedReviewsStep,
+      "Check: release review",
+    ]
+  ) {
+    expect(workflow).toContain('- name: "' + name + '"');
+  }
 });
 
 it("validates the optional source assessment file in the proposed checkout", async () => {
@@ -638,6 +677,15 @@ it("proposes reviews only when no source and no target has a reason to stop", as
     target + ": pgvector: new copyright holder: acme corp",
   ]);
   const summary = stopSummary(both, [archive]);
+  // A stop says who has to act and what to do.
+  expect(summary).toContain("### Action needed by a maintainer");
+  expect(summary).toContain('"Updating license and host evidence in your PR" in `CONTRIBUTING.md`');
+  // An assessment can accept a license finding, but nothing outside the rules.
+  expect(summary).toContain("record an assessment");
+  expect(summary).toContain("It covers only some findings");
+  const outside = stopSummary(new UpdateStoppedError([], ["unexplained payload file"]), []);
+  expect(outside).toContain("### Action needed by a maintainer");
+  expect(outside).not.toContain("record an assessment");
   expect(summary).toContain("- " + both.reasons[0] + "\n- " + both.reasons[1]);
   expect(summary).toContain("````diff\nCOPYING\n-old terms\n+``` @maintainer new terms\n````");
 });
@@ -789,6 +837,7 @@ it.each(["main advanced", "revision released"])(
     const output = join(runner, "outputs");
     await mkdir(downloads);
     let merged = false;
+    let jobs = successfulJobs();
     vi.spyOn(processTools, "capture").mockImplementation((cmd, args, options) => {
       if (cmd !== "gh") {
         if (args[2] === "push" && args.includes(head + ":refs/heads/main")) {
@@ -824,7 +873,7 @@ it.each(["main advanced", "revision released"])(
         }]);
       }
       if (args.includes("repos/o/r/actions/runs/1/jobs?per_page=100")) {
-        return JSON.stringify([{ jobs: successfulJobs() }]);
+        return JSON.stringify([{ jobs }]);
       }
       if (args[0] === "run") {
         expect(args).toEqual([
@@ -887,16 +936,28 @@ it.each(["main advanced", "revision released"])(
       RUN_CONCLUSION: "success",
       HEAD_SHA: head,
     })) vi.stubEnv(key, value);
-    const prepareMerge = async () => {
+    const prepare = async () => {
       await writeFile(join(runner, "build-event.json"),
         buildEvent(head, [updaterAssociation(1, head)]));
       await writeFile(join(downloads, "tested-parents.txt"), target + "\n" + head + "\n");
       await writeFile(output, "");
       await finish("prepare", cwd);
-      const decision = await readFile(output, "utf8");
+      return readFile(output, "utf8");
+    };
+    const prepareMerge = async () => {
+      const decision = await prepare();
       expect(decision).toBe("action=merge\n");
       vi.stubEnv("UPDATE_ACTION", decision.trim().split("=")[1]);
     };
+    // The first Build of an update is green and announces review files, which are published, not merged.
+    jobs[0]!.steps.find(step => step.name === trackedReviewsStep)!.conclusion = "skipped";
+    jobs[0]!.steps.push({ name: pendingReviewFilesStep, conclusion: "success" });
+    await expect(prepare()).rejects.toThrow("proposed none");
+    const proposal = join(downloads, "windows-x64.json");
+    await copyFile(reviewFiles["windows-x64"], proposal);
+    await expect(prepare()).resolves.toBe("action=reviews\n");
+    await rm(proposal);
+    jobs = successfulJobs();
     await prepareMerge();
     await finish("summary", cwd);
     expect(body).toContain("| extension | 1.0 | 1.1 |");

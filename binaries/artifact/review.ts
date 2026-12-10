@@ -6,7 +6,7 @@
  */
 
 /** Compares the review evidence in Git with a built payload and derives its manifest review state. */
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import * as z from "zod";
 import { readOptionalText } from "../files.ts";
 import { root } from "../paths.ts";
@@ -181,6 +181,42 @@ export const reviewFiles: Record<ArtifactTarget, string> = {
   "windows-x64": join(root, "binaries/windows/review.json"),
   "macos-arm64": join(root, "binaries/macos/review.json"),
 };
+
+/**
+ * What a build prints for a pending review: who has to act, and how. The reader is the author of a change
+ * in a hosted run or on their own machine, or anyone looking at a target's job on the source updater's
+ * branch. There the updater normally writes the review files after the Build, but a person can have pushed
+ * to that branch too, so the job passes the verdict on to the comparison of all targets.
+ */
+export function pendingReviewAdvice(
+  target: ArtifactTarget,
+  pending: readonly string[],
+  reader: "updater" | "ci" | "local",
+  installation?: string,
+): string {
+  const open = pending.length > 0 ? pending.join(", ") : "the inventory as a whole";
+  const file = relative(root, reviewFiles[target]).replaceAll("\\", "/");
+  if (reader === "updater") {
+    return [
+      "Nothing to do in this job. The license review of " + target + " is not written yet for: "
+      + open + ".",
+      "This is the branch of the source updater, which writes the review files after the Build.",
+      'The job "Compare targets" of this run says whether anyone has to act.',
+    ].join("\n");
+  }
+  return [
+    "Action needed by the author of this change: update the license review of " + target + ".",
+    "The build itself is fine. " + file + " does not cover: " + open + ".",
+    // Only a hosted run has uploaded the draft.
+    reader === "ci"
+      ? "1. Download the artifact review-draft-" + target + " from this workflow run."
+      // Without the path the command drafts from the last local build, which can be another candidate.
+      : "1. Run `pnpm binaries:review " + target + (installation ? ' "' + installation + '"' : "")
+        + "`. It prints where it wrote the draft.",
+    '2. Follow "Updating license and host evidence in your PR" in CONTRIBUTING.md.',
+    "3. Commit the result as " + file + " on the branch of this change.",
+  ].join("\n");
+}
 
 /** Reads the target's evidence and derives the initial status for comparison with a build. */
 export async function readTrackedReview(
