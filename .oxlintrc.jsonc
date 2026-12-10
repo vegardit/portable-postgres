@@ -96,6 +96,10 @@
         "vitest/consistent-test-it": ["error", { "fn": "it", "withinDescribe": "it" }],
         // Shared setup and cleanup hooks own expensive resources and prevent lifecycle duplication.
         "vitest/no-hooks": "off",
+        // The tests group their statements by what they check; a blank line around every expect would undo that.
+        "vitest/padding-around-all": "off",
+        "vitest/padding-around-after-each-blocks": "off",
+        "vitest/padding-around-expect-groups": "off",
         // Behavioral string titles remain clearer than deriving suite titles from callback function names.
         "vitest/prefer-describe-function-title": "off",
         // Titles may begin with product names, protocols, or identifiers whose casing is intentional.

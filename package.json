@@ -37,22 +37,22 @@
     "wrapper:check": "pnpm --filter @vegardit/portable-postgres check"
   },
   "devDependencies": {
-    "@dprint/json": "0.26.0",
-    "@dprint/markdown": "0.29.0",
-    "@dprint/typescript": "0.101.0",
+    "@dprint/json": "catalog:",
+    "@dprint/markdown": "catalog:",
+    "@dprint/typescript": "catalog:",
     "@tsconfig/strictest": "catalog:",
-    "@types/node": ">=26",
-    "dprint": "0.65.0",
-    "dprint-plugin-yaml": "0.6.0",
-    "oxlint": "1.94.0",
-    "oxlint-tsgolint": "7.0.2007",
-    "tap-parser": "18.3.4",
-    "tar": "7.5.23",
+    "@types/node": "catalog:",
+    "dprint": "catalog:",
+    "dprint-plugin-yaml": "catalog:",
+    "oxlint": "catalog:",
+    "oxlint-tsgolint": "catalog:",
+    "tap-parser": "catalog:",
+    "tar": "catalog:",
     "typescript": "catalog:",
-    "vitest": "5.1.0",
-    "zod": "4.6.7"
+    "vitest": "catalog:",
+    "zod": "catalog:"
   },
-  "packageManager": "pnpm@12.21.0",
+  "packageManager": "pnpm@12.28.0",
   "devEngines": {
     "runtime": {
       "name": "node",

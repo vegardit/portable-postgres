@@ -5,11 +5,28 @@ packages:
 strictPeerDependencies: true
 allowBuilds:
   dprint: true
-# Tools that the root and the wrapper both use stay on one version.
+# Every dependency version is set here, so that the root and the wrapper share one version of a tool and a
+# version that is held back has its reason next to it. The package.json files refer to it with "catalog:".
 catalog:
-  "@tsconfig/strictest": 2.0.9
-  typescript: 7.0.2
-# Keep the Node.js floor in devEngines a range; pnpm update would otherwise rewrite it to the newest exact release.
-updateConfig:
-  ignoreDependencies:
+  "@dprint/json": ^0.28.3
+  "@dprint/markdown": ^0.31.1
+  "@dprint/typescript": ^0.104.1
+  "@tsconfig/strictest": ^2.0.9
+  # The types of the lowest Node.js major version that the wrapper supports.
+  "@types/node": ^26.6.11
+  dprint: ^0.66.3
+  dprint-plugin-yaml: ^0.6.0
+  oxlint: ^1.97.0
+  oxlint-tsgolint: ^7.0.2009
+  tap-parser: ^18.3.4
+  # Version 8 changes the API that writes and reads the release archives.
+  tar: ^7.5.23
+  typescript: ^7.0.2
+  vitest: ^5.1.2
+  zod: ^4.6.7
+update:
+  ignoreDeps:
+    # Keep the Node.js floor in devEngines a range; pnpm update would otherwise rewrite it to the newest exact release.
     - node
+    # Held back in the catalog above; remove it here together with the move to version 8.
+    - tar

@@ -23,7 +23,7 @@ const platformPackagePrefix = manifest.name.slice(0, -"binaries".length);
  * dependencies of this package, and strict layouts (pnpm, Yarn Plug'n'Play) let only this package resolve them.
  * Check the archive against the descriptor's SHA-256 before using it.
  *
- * @param {string} target A target of this release, such as `linux-x64-glibc`.
+ * @param {string} target - A target of this release, such as `linux-x64-glibc`.
  * @returns {string | undefined} The archive's absolute path, or `undefined` without the platform package.
  */
 export function archivePath(target) {
