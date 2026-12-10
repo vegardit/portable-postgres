@@ -43,9 +43,11 @@ export async function writeNativeArchive(installation: string, archive: string):
     portable: true,
     mtime: archiveTime,
     noDirRecurse: true,
+    // Without it, a listed file that is gone by now is only a warning, and the archive would lack it.
+    strict: true,
     // Portable mode also drops directory times; keep the fixed time so extraction never dates directories 1970.
     onWriteEntry: entry => {
-      entry.noMtime = false;
+      entry.mtime = archiveTime;
     },
   }, paths.sort());
   // node-tar writes PAX or GNU metadata for a name that a plain header cannot hold, such as a non-ASCII or

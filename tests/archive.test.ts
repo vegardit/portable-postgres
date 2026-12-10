@@ -10,8 +10,58 @@ import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:f
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { gunzipSync } from "node:zlib";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { writeNativeArchive } from "../binaries/artifact/archive.ts";
+import { artifactManifestName } from "../binaries/artifact/artifact.ts";
+import { archivedManifestText } from "../binaries/release.ts";
+
+// Removes a file right after the packer has listed its directory, as a concurrent cleanup would.
+const vanishing = vi.hoisted((): { path?: string } => ({}));
+vi.mock(import("node:fs/promises"), async importOriginal => {
+  const actual = await importOriginal();
+  const readdir = async (...args: Parameters<typeof actual.readdir>): Promise<unknown> => {
+    const entries: unknown = await actual.readdir(...args);
+    if (vanishing.path !== undefined) {
+      await actual.rm(vanishing.path);
+      delete vanishing.path;
+    }
+    return entries;
+  };
+  return { ...actual, readdir: readdir as typeof actual.readdir };
+});
+
+it("fails instead of packing an installation without a file that it listed", async () => {
+  const temporary = await mkdtemp(join(tmpdir(), "portable-postgres-archive-"));
+  try {
+    const installation = join(temporary, "installation");
+    await mkdir(installation);
+    await writeFile(join(installation, "kept"), "kept");
+    await writeFile(join(installation, "removed"), "removed");
+    vanishing.path = join(installation, "removed");
+    await expect(writeNativeArchive(installation, join(temporary, "archive.tar.gz"))).rejects
+      .toThrow("ENOENT");
+  } finally {
+    delete vanishing.path;
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
+
+it("refuses to read the manifest of an archive whose compressed data is cut off", async () => {
+  const temporary = await mkdtemp(join(tmpdir(), "portable-postgres-archive-"));
+  try {
+    const installation = join(temporary, "installation");
+    await mkdir(installation);
+    await writeFile(join(installation, artifactManifestName), "{}");
+    const archive = join(temporary, "archive.tar.gz");
+    await writeNativeArchive(installation, archive);
+    await expect(archivedManifestText(archive)).resolves.toBe("{}");
+    // Without the gzip trailer the tar data is still complete, so only the decompression notices.
+    await writeFile(archive, (await readFile(archive)).subarray(0, -8));
+    await expect(archivedManifestText(archive)).rejects.toThrow("unexpected end of file");
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
 
 it("refuses to pack a name that would need a PAX header", async () => {
   const temporary = await mkdtemp(join(tmpdir(), "portable-postgres-archive-"));

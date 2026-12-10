@@ -15,8 +15,11 @@
  * against. It checks what the build jobs cannot: that every archive belongs to this version and checkout,
  * passed its review, exists for every target, and ships the same contents as the others.
  */
+import { createReadStream } from "node:fs";
 import { appendFile, copyFile, mkdir, open, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { createGunzip } from "node:zlib";
 import { list } from "tar";
 import {
   type ArtifactManifest,
@@ -65,16 +68,16 @@ export async function archivedManifestText(archive: string): Promise<string> {
       artifactManifestName,
     ], { maxBuffer: 64 * 1024 * 1024 });
   }
+  // node-tar stops at the end of the tar data, so compressed data that is cut off after it would pass.
+  await pipeline(createReadStream(archive), createGunzip(), async source => {
+    for await (const _ of source) { /* Only the end of the data matters. */ }
+  });
   let text: string | undefined;
   await list({
     file: archive,
     filter: path => path === "./" + artifactManifestName || path === artifactManifestName,
-    onReadEntry: entry => {
-      const chunks: Buffer[] = [];
-      entry.on("data", (chunk: Buffer) => chunks.push(chunk));
-      entry.on("end", () => {
-        text = Buffer.concat(chunks).toString("utf8");
-      });
+    onEntry: async entry => {
+      text = await entry.text();
     },
   });
   if (text === undefined) {

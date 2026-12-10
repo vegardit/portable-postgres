@@ -38,10 +38,8 @@ async function entries(file: string): Promise<Map<string, string>> {
   const found = new Map<string, string>();
   await list({
     file,
-    onReadEntry: entry => {
-      const chunks: Buffer[] = [];
-      entry.on("data", (chunk: Buffer) => chunks.push(chunk));
-      entry.on("end", () => found.set(entry.path, Buffer.concat(chunks).toString("utf8")));
+    onEntry: async entry => {
+      found.set(entry.path, await entry.text());
     },
   });
   return found;
