@@ -41,3 +41,5 @@ dist/
 /binaries/output/
 /artifacts/
 *.tgz
+
+__pycache__/

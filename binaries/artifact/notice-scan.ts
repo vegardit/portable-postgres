@@ -262,6 +262,17 @@ export function isLicenceFile(path: string): boolean {
 }
 
 /**
+ * Whether a file states terms of its own: a license file, or a patent grant or waiver such as `PATENTS` or
+ * `UNLICENSE`. The source updater stops for a change in any of them. The last two are not license files for
+ * the signatures, because adding them there would change the signatures that the reviews store.
+ */
+export function statesTerms(path: string): boolean {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  return isLicenceFile(path)
+    || (/^(?:patents|unlicense)s?(?:[._-]|$)/i.test(name) && !codeFile.test(name));
+}
+
+/**
  * The signature of a license file: its path, so that a moved license is noticed, and the SHA-256 of its text
  * with spacing, blank lines and copyright years normalized.
  */

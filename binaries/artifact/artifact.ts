@@ -268,6 +268,22 @@ function requireCondition(condition: unknown, message: string): asserts conditio
 }
 
 /**
+ * The candidate is sound, but its license or host review is not finished. A build reports this expected
+ * state as a plain message; any other failure of release validation is a defect and keeps its stack trace.
+ */
+export class ReviewPendingError extends Error {
+  readonly target: ArtifactTarget;
+  /** The components, or "host requirements", whose review is not verified. */
+  readonly pending: readonly string[];
+  constructor(target: ArtifactTarget, pending: readonly string[], message: string) {
+    super(errorPrefix + message);
+    this.target = target;
+    this.pending = pending;
+    this.name = "ReviewPendingError";
+  }
+}
+
+/**
  * Reports whether a path contains a control character: C0, DEL or C1. An installation and an archive are
  * checked with this same rule, so that a payload that one accepts the other never refuses.
  */
@@ -864,11 +880,21 @@ export function payloadHashes(manifest: Pick<ArtifactManifest, "files">): Map<st
 }
 
 function validateLicenses(manifest: ArtifactManifest, images: string[]): void {
-  requireCondition(
-    manifest.licenseInventory.status === "verified",
-    "release license inventory is unresolved",
-  );
-  requireCondition(manifest.hostRequirements !== null, "minimum host requirements are unresolved");
+  if (manifest.licenseInventory.status !== "verified") {
+    const pending = manifest.licenseInventory.components.filter(component =>
+      component.status !== "verified"
+    ).map(component => component.id);
+    if (manifest.hostRequirements === null) pending.push("host requirements");
+    throw new ReviewPendingError(manifest.target, pending,
+      "release license inventory is unresolved for " + manifest.target + ": "
+        + (pending.length > 0
+          ? "review pending for " + pending.join(", ")
+          : "no component is pending, but the inventory is not verified"));
+  }
+  if (manifest.hostRequirements === null) {
+    throw new ReviewPendingError(manifest.target, ["host requirements"],
+      "minimum host requirements are unresolved for " + manifest.target);
+  }
   const toolchainParts = toolchainComponents[manifest.target];
   const covered = new Set<string>();
   const inventory = new Set(manifest.files.map(file => file.path));

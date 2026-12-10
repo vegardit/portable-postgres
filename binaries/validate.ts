@@ -12,6 +12,7 @@ import {
   type ArtifactManifest,
   artifactManifestName,
   parseArtifactManifest,
+  ReviewPendingError,
   validateArtifact,
   verifyArtifactArchive,
 } from "./artifact/artifact.ts";
@@ -56,9 +57,20 @@ if (mode === "archive") {
       `Expected candidate|release, ${artifactTargets.join("|")}, and installation path.`,
     );
   }
-  const manifest = await validateArtifact(resolve(pathOrDigest), targetOrArchive, { mode });
-  console.log(
-    "Validated " + mode + " artifact: " + manifest.target + ", PostgreSQL "
-      + manifest.postgresqlVersion,
-  );
+  try {
+    const manifest = await validateArtifact(resolve(pathOrDigest), targetOrArchive, { mode });
+    console.log(
+      "Validated " + mode + " artifact: " + manifest.target + ", PostgreSQL "
+        + manifest.postgresqlVersion,
+    );
+  } catch (error) {
+    if (!(error instanceof ReviewPendingError)) throw error;
+    // A pending review is the expected result of a build whose review is not finished, not a crash.
+    console.error(error.message);
+    // Release validation stops here, so the checks that follow a finished review have not run yet.
+    console.error(
+      "The candidate itself is valid. The review draft of this build lists what needs a review.",
+    );
+    process.exitCode = 1;
+  }
 }

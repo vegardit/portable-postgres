@@ -112,22 +112,64 @@ The finalizer checks the live PR and the tested commits again.
 Build checks both pinned archives for each changed source, even if its target inventories still match.
 It can carry evidence forward for an identical source tree, an extension control file's version change,
 or a versioned SQL installation script whose bytes and permissions match the previous script.
-For other changes, the scan checks recognized license and notice filenames
-and looks for additional license terms at each changed path.
-For a new file, it compares the terms with those in files directly in the nearest existing source directory.
-A new top-level directory has no previously reviewed terms.
+For other changes, the updater keeps the review of a source only when all of these hold:
 
-Each target compares its file coverage, notices and build evidence with the tracked review.
-When those checks pass, the updater reuses the previously approved license identifiers.
+- No license file in the source tree is new or has a changed text.
+  License files are those that the notice scan recognizes by name, plus `PATENTS` and `UNLICENSE`,
+  and every file in a directory with such a name, for example `LICENSES/MIT.txt`.
+  The text is compared without spacing and without the years of its copyright lines.
+- Each source file that ships as a notice (`licenseFile` and `noticeFiles` in `sources.json`) keeps its notice text:
+  the whole text of a license file, or the notice lines of a code file.
+  The updater then records the new hash of the shipped copy, whatever else changed in the file.
+  The shipped copy must have exactly the bytes of the source file that was compared.
+- The notice lines of the built source tree name no copyright holder that the reviewed tree did not name.
+- No changed path names a license that it did not name before.
+  A new file may use the names of the files directly in its nearest existing source directory.
+  A new top-level directory has no previously reviewed names.
+  A name is also accepted when every target's review already lists that license for the source
+  and the text identifies the license exactly, as "Apache License 2.0" does.
+  In an SPDX expression, every operand must be approved as written.
+  "BSD license" or an Apache license without a version does not, and GPL-family names are approved nowhere.
+  Neither is a capitalized name that the updater does not know, as in "under the Example Public License".
+- No changed file stops naming a license that the reviews approve while it still names one that they do not,
+  as a header does that changes from "MIT License or GNU General Public License" to the latter alone.
+
+Other changes to notice lines, such as known lines in a new combination or removed lines, are recorded in the review
+and do not stop the update.
+These rules read license files, notice lines and license names. They do not see:
+
+- a copyright holder that is named without a year or a copyright mark, or only in a DocBook `<holder>` element
+- a license text that the source tree reaches only through a link
+- a license statement after the first 8 MiB of a file
+- a restriction that is worded without a license name
+- a license in a wording that the updater does not know, for example in lower case ("zlib license")
+- a license file that is removed while the code that it covered stays
+- a change of the words between two license names, such as "or" to "and"
+- a new file under a license that another file at the same place already names
+- a year that changes in a line of a license file that also has a copyright mark
+- a second holder on a line that names its holders before their years
+
+A component that is not an updated source keeps the strict comparison: any change to its notices or notice signatures stops.
+The one exception is a notice that it cites from an updated source, as an extension cites PostgreSQL's license:
+its hash is refreshed together with that source's.
+
+Each target also compares its file coverage and build evidence with the tracked review.
+When all checks pass, the updater reuses the previously approved license identifiers.
 The native build checks that the sources CMake lists for the LZ4 shared library are directly under upstream's `lib/`.
 For the Apache-only TimescaleDB build, it checks the listed translation units for `tsl/` paths and Timescale License declarations.
 
-If a flagged change lacks a matching assessment, the comparison job reports the affected pins and paths.
-An assessment covers only that archive comparison.
-If a shipped notice file or a target's notice signatures change, the target review still fails.
-In that case, review and complete the pull request directly instead.
-To accept a change that leaves the shipped notices intact, record an assessment in the optional JSON array
+If an update stops, the step **Prepare: source update reviews** of the comparison job fails.
+Its log and the job summary list the reasons of all sources and all targets, with the text diff of each changed license text.
+Findings that need a license decision are listed separately from differences that the updater cannot carry forward at all,
+such as an unexplained payload file.
+Such a difference ends the check of its target, so that target can have further findings after it is resolved.
+No review file is proposed then, and the pull request stays open.
+Review and complete the pull request directly, as a contributor would.
+
+To accept the reasons of one archive comparison instead, record an assessment in the optional JSON array
 `binaries/sources/reviewed-updates.json` on the base branch.
+An assessment covers the license files, shipped notices and license names of that archive pair, but not a new copyright holder
+and not a shipped notice whose hash changed.
 Each record needs the source `id`, the exact `fromSha256` and `toSha256`, a `releaseNotes` array of HTTPS links
 covering the release interval, and an `evidence` string explaining which changes ship and why their licenses and attributions still apply.
 `pnpm check` validates the proposed assessment file on its own pull request.
@@ -135,7 +177,6 @@ The bot reads the assessment from the revision of `main` used by the Build.
 After merging the assessment, dispatch **Update Sources** on `main` or wait for its Monday run.
 This refreshes the bot branch on the assessed base.
 Rerunning the earlier Build uses its original commit.
-Alternatively, a contributor can review and complete the pull request directly.
 
 The target reviews retain all contributors' file credits, including credits on renamed versioned libraries.
 When Windows linker inputs change, Build checks the current receipt against the payload and compares it with the receipt
@@ -143,7 +184,7 @@ covered by the previous review.
 It searches retained receipts from this repository's `main` branch, warns about malformed historical receipts,
 and continues until it finds one matching the reviewed digest.
 If none matches or the current receipt is invalid, the comparison fails.
-New toolchain members, changed notices, or changed host requirements need a target-specific review.
+New toolchain members, a changed toolchain notice, or changed host requirements need a target-specific review.
 
 Check the proposed releases against the `upstream` entries in [sources.json](../binaries/sources/sources.json).
 PostgreSQL stays within its pinned major version and OpenSSL on the 3.5 LTS patch series.

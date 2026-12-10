@@ -20,15 +20,18 @@ import { artifactTargets, isIcuDataLibrary } from "../binaries/artifact/runtime-
 import { fileSha256 } from "../binaries/hash.ts";
 import * as processTools from "../binaries/process.ts";
 import {
+  proposeReviews,
   readCheckoutAssessments,
   sourceChanges,
+  stopSummary,
   windowsReceipts,
 } from "../binaries/sources/build-reviews.ts";
 import { requireCurrentReleasePins } from "../binaries/sources/git-pins.ts";
 import { finish, nativeResult } from "../binaries/sources/finish-update.ts";
 import { cachedArchivePath, type Source, sources } from "../binaries/sources/sources.ts";
 import { archiveUrl, type Upstream } from "../binaries/sources/update.ts";
-import { refreshedReview } from "../binaries/sources/update-review.ts";
+import { refreshedReview, type SourceChange } from "../binaries/sources/update-review.ts";
+import { UpdateStoppedError } from "../binaries/sources/update-rules.ts";
 import { compareLinkReceipts } from "../binaries/windows/review-links.ts";
 import { createCandidate, hostRequirementsFixture, reviewedFixture } from "./candidate.ts";
 import { temporaryDirectories } from "./temporary-directories.ts";
@@ -157,8 +160,8 @@ it("checks pinned archive bytes even when the shipped file and notice inventory 
     version: string,
     code: string,
     controlVersion = version,
-    license = "PostgreSQL License",
-    files: Readonly<Record<string, string>> = {},
+    license: string | Buffer = "PostgreSQL License",
+    files: Readonly<Record<string, string | Buffer>> = {},
   ): Promise<Source> => {
     await mkdir(join(cwd, version));
     await writeFile(join(cwd, version, "extension.c"), code);
@@ -180,27 +183,163 @@ it("checks pinned archive bytes even when the shipped file and notice inventory 
   const repacked = await pin("1.1", "existing implementation");
   const modified = await pin("1.2", "added implementation");
   const sameControl = await pin("1.3", "existing implementation", "1.0");
-  await expect(sourceChanges([old], [sameControl], cwd)).resolves.toMatchObject([{
+  const identical = {
     id: source.id,
-  }]);
-  await expect(sourceChanges([old], [repacked], cwd)).resolves.toMatchObject([{ id: source.id }]);
+    reasons: [],
+    notes: [],
+    licenceFiles: [],
+    refreshedNotices: {},
+  };
+  const [controlOnly] = await sourceChanges([old], [sameControl], cwd);
+  expect(controlOnly).toMatchObject(identical);
+  expect(controlOnly?.evidence).toContain("All entries match");
+  const [same] = await sourceChanges([old], [repacked], cwd);
+  expect(same).toMatchObject(identical);
+  expect(same?.evidence).toContain("All entries match");
+  const approved = new Map([[source.id, ["PostgreSQL"]]]);
+  const reasons = async (from: Source, to: Source): Promise<string[]> =>
+    (await sourceChanges([from], [to], cwd, [], approved))[0]!.reasons;
   // Code changes under unchanged license terms need no maintainer decision.
-  const [automatic] = await sourceChanges([old], [modified], cwd);
+  const [automatic] = await sourceChanges([old], [modified], cwd, [], approved);
+  expect(automatic).toMatchObject({
+    fromSha256: old.sha256,
+    toSha256: modified.sha256,
+    reasons: [],
+    licenceFiles: [],
+  });
   expect(automatic?.evidence).toContain(
-    "1 changed path. The archive scan found no changes to recognized license or notice files"
-      + " and no additional license terms matched by its rules.",
+    "1 changed path. No license file is new or has a changed text, every file that ships as a notice"
+      + " keeps its notice text",
   );
+  // A GPL header copied to an existing file stops, in prose and in its short form.
   const relicensed = await pin("1.4", "/* GNU General Public License */ added implementation");
-  await expect(sourceChanges([old], [relicensed], cwd)).rejects.toThrow(
-    /upstream licensing changed in 1 paths, including extension\.c/,
+  await expect(reasons(old, relicensed)).resolves.toEqual([
+    "license name new to its path: GPL in extension.c",
+  ]);
+  const short = await pin("1.41", "/* Released under the GPLv2. */ added implementation");
+  await expect(reasons(old, short)).resolves.toEqual([
+    "license name new to its path: GPL in extension.c",
+  ]);
+  // Prose that names no single license stops as well; a license that the reviews approve is a note.
+  const vague = await pin("1.42", "/* Distributed under a BSD license. */ added implementation");
+  await expect(reasons(old, vague)).resolves.toEqual([
+    "license name new to its path: BSD (variant not stated) in extension.c",
+  ]);
+  const [named] = await sourceChanges(
+    [old],
+    [await pin("1.43", "/* Released under the PostgreSQL License. */ added implementation")],
+    cwd,
+    [],
+    approved,
   );
+  expect(named).toMatchObject({
+    reasons: [],
+    notes: ["approved license named at a new place: PostgreSQL in extension.c"],
+  });
+  // The license file ships as a notice: other terms stop, a moved year or spacing refreshes its hash.
   const newLicense = await pin("1.5", "existing implementation", "1.5", "MIT License");
-  await expect(sourceChanges([old], [newLicense], cwd)).rejects.toThrow(/including LICENSE/);
+  const [changedLicense] = await sourceChanges([old], [newLicense], cwd, [], approved);
+  expect(changedLicense).toMatchObject({
+    reasons: [
+      "shipped notice text changed: LICENSE",
+      "license name new to its path: MIT in LICENSE",
+    ],
+    licenceFiles: ["LICENSE"],
+    diffs: { LICENSE: expect.stringContaining("+MIT License") },
+  });
+  const dated = await pin("1.51", "existing implementation", "1.51", "Copyright (c) 2025 Example");
+  const [redated] = await sourceChanges(
+    [dated],
+    [await pin("1.52", "existing implementation", "1.52", "Copyright (c)  2026 Example\n")],
+    cwd,
+    [],
+    approved,
+  );
+  expect(redated).toMatchObject({
+    reasons: [],
+    refreshedNotices: {
+      ["notices/" + source.id + ".txt"]: expect.stringMatching(/^[0-9a-f]{64}$/),
+    },
+  });
+  // The spelling of the Apache Software Foundation names version 2.0 as well.
+  const apache = await pin("1.44",
+    "/* Licensed under the Apache Software License, Version 2.0 */ added implementation");
+  await expect(reasons(old, apache)).resolves.toEqual([
+    "license name new to its path: Apache-2.0 in extension.c",
+  ]);
+  // A stated BSD variant and ISC are named exactly; "New BSD License" is not a BSD license of unknown variant.
+  for (const [version, wording, name] of [
+    ["1.46", "the BSD 3-Clause License", "BSD-3-Clause"],
+    ["1.47", "the New BSD License", "BSD-3-Clause"],
+    ["1.48", "the ISC License", "ISC"],
+    // A name that the list does not know stops under the wording of the text.
+    ["1.49", "the Example Public License", "Unrecognized (Example Public License)"],
+    // lz4 1.10.0 names BSD-2-Clause-Patent, which is not the BSD-2-Clause that its reviews approve.
+    ["1.4901", "the BSD-2-Clause-Patent License", "BSD (other variant)"],
+    ["1.4902", "the BSD 4-Clause License", "BSD (other variant)"],
+    ["1.4903", "the 2-Clause BSD License", "BSD-2-Clause"],
+    // The GPL also goes by its name without "GNU"; a longer name that ends alike is another license.
+    ["1.4904", "the General Public License", "GPL"],
+    [
+      "1.4905",
+      "the Example General Public License",
+      "Unrecognized (Example General Public License)",
+    ],
+  ] as const) {
+    const worded = await pin(version, "/* Licensed under " + wording + ". */ added implementation");
+    await expect(reasons(old, worded)).resolves.toEqual([
+      "license name new to its path: " + name + " in extension.c",
+    ]);
+  }
+  const opening = await pin("1.4906",
+    "/* Under the Example Public License. */ added implementation");
+  await expect(reasons(old, opening)).resolves.toEqual([
+    "license name new to its path: Unrecognized (Example Public License) in extension.c",
+  ]);
+  // A file that drops its approved alternative adds no name, and still changes its terms.
+  const dual = await pin("1.491",
+    "/* MIT License or GNU General Public License */ existing implementation");
+  const single = await pin("1.492", "/* GNU General Public License */ existing implementation");
+  const [narrowed] = await sourceChanges([dual], [single], cwd, [],
+    new Map([[source.id, ["MIT"]]]));
+  expect(narrowed?.reasons).toEqual([
+    "approved license no longer named: MIT in extension.c, which still names GPL",
+  ]);
+  // The diff shows a text in the encoding that the comparison read it in.
+  const latin = (holder: string) =>
+    Buffer.from("Copyright (c) 2020 " + holder + " Example", "latin1");
+  const [recoded] = await sourceChanges(
+    [await pin("1.493", "existing implementation", "1.493", latin("Andr\u00E9"))],
+    [await pin("1.494", "existing implementation", "1.494", latin("Andr\u00E8"))],
+    cwd,
+    [],
+    approved,
+  );
+  expect(recoded?.diffs).toEqual({
+    LICENSE: expect.stringContaining("+Copyright (c) 2020 Andr\u00E8 Example"),
+  });
+  // A UTF-16 file is read as the notice scan reads it.
+  const wide = await pin("1.45", "existing implementation", "1.45", undefined, {
+    "resource.rc": Buffer.from("\uFEFF// SPDX-License-Identifier: GPL-2.0-only\n", "utf16le"),
+  });
+  await expect(reasons(old, wide)).resolves.toEqual([
+    "license name new to its path: GPL in resource.rc",
+    "license name new to its path: GPL-2.0-only in resource.rc",
+  ]);
+  // A further license file stops at any path, also one with a space.
+  const second = await pin("1.53", "existing implementation", "1.53", undefined, {
+    "my docs/COPYING": "Permission to use",
+  });
+  await expect(reasons(old, second)).resolves.toEqual(["new license file: my docs/COPYING"]);
   // Ordinary one-line SPDX headers are followed by code, with either line ending.
   for (const [version, eol] of [["1.6", "\n"], ["1.7", "\r\n"]] as const) {
     const header = await pin(version,
       "// SPDX-License-Identifier: GPL-2.0-only" + eol + "int x;" + eol);
-    await expect(sourceChanges([old], [header], cwd)).rejects.toThrow(/including extension\.c/);
+    // The short form inside the identifier is a finding of its own.
+    await expect(reasons(old, header)).resolves.toEqual([
+      "license name new to its path: GPL in extension.c",
+      "license name new to its path: GPL-2.0-only in extension.c",
+    ]);
   }
   // Terms used by excluded examples or tools do not cover a new location elsewhere in the tree.
   const gpl = "/* SPDX-License-Identifier: GPL-2.0-only */\nint x;\n";
@@ -211,16 +350,17 @@ it("checks pinned archive bytes even when the shipped file and notice inventory 
       ...layout,
       [path]: gpl,
     });
-    await expect(sourceChanges([tree], [added], cwd)).rejects.toThrow(
-      "including " + path,
-    );
+    await expect(reasons(tree, added)).resolves.toEqual([
+      "license name new to its path: GPL in " + path,
+      "license name new to its path: GPL-2.0-only in " + path,
+    ]);
   }
   // A new file in a directory whose own files already use the same terms is still accepted.
   const sibling = await pin("2.3", "existing implementation", "2.3", undefined, {
     ...layout,
     "src/tools/more.c": gpl,
   });
-  await expect(sourceChanges([tree], [sibling], cwd)).resolves.toHaveLength(1);
+  await expect(reasons(tree, sibling)).resolves.toEqual([]);
   const assessment = {
     id: source.id,
     fromSha256: old.sha256,
@@ -228,11 +368,12 @@ it("checks pinned archive bytes even when the shipped file and notice inventory 
     releaseNotes: ["https://example.org/release"],
     evidence: "Reviewed the added implementation and its upstream attribution.",
   };
-  const checked = await sourceChanges([old], [relicensed], cwd, [assessment]);
+  const checked = await sourceChanges([old], [relicensed], cwd, [assessment], approved);
   expect(checked[0]?.evidence).toContain(assessment.evidence);
-  await expect(sourceChanges([repacked], [relicensed], cwd, [assessment])).rejects.toThrow(
-    "extension.c",
-  );
+  expect(checked[0]?.reasons).toEqual([]);
+  // An assessment covers only the archive pair that it names.
+  const other = await sourceChanges([repacked], [relicensed], cwd, [assessment], approved);
+  expect(other[0]?.reasons).toEqual(["license name new to its path: GPL in extension.c"]);
 });
 
 it("recognizes contrib SQL and Windows linker changes only for the producing source", async () => {
@@ -243,7 +384,20 @@ it("recognizes contrib SQL and Windows linker changes only for the producing sou
     hostRequirements: hostRequirementsFixture(target),
   };
   const tracked = (r: Review) => ({ file: reviewFileFor(target, r), review: r });
-  const change = (id: string) => [{ id, from: "1.0", to: "1.1", evidence: "Fixture assessment" }];
+  const change = (id: string, findings: Partial<SourceChange> = {}): SourceChange[] => [{
+    id,
+    from: "1.0",
+    to: "1.1",
+    fromSha256: "1".repeat(64),
+    toSha256: "2".repeat(64),
+    evidence: "Fixture assessment",
+    reasons: [],
+    notes: [],
+    licenceFiles: [],
+    refreshedNotices: {},
+    diffs: {},
+    ...findings,
+  }];
   const old = structuredClone(review);
   const pg = old.licenseInventory.components.find(c => c.id === "postgresql")!;
   const sql = "share/extension/pg_stat_statements--1.0--1.1.sql";
@@ -287,6 +441,205 @@ it("recognizes contrib SQL and Windows linker changes only for the producing sou
     expect.soft(() => proposal(source)).not.toThrow();
     expect(() => proposal("pgvector")).toThrow("Unexpected change to linker inputs of " + path);
   }
+});
+
+it("proposes reviews only when no source and no target has a reason to stop", async () => {
+  const target = "windows-x64";
+  const manifest = await createCandidate(await directory(), target);
+  const review = {
+    licenseInventory: reviewedFixture(manifest),
+    hostRequirements: hostRequirementsFixture(target),
+  };
+  const tracked = (r: Review) => ({ file: reviewFileFor(target, r), review: r });
+  const change = (id: string, findings: Partial<SourceChange> = {}): SourceChange => ({
+    id,
+    from: "1.0",
+    to: "1.1",
+    fromSha256: "1".repeat(64),
+    toSha256: "2".repeat(64),
+    evidence: "Fixture assessment",
+    reasons: [],
+    notes: [],
+    licenceFiles: [],
+    refreshedNotices: {},
+    diffs: {},
+    ...findings,
+  });
+  const previous = structuredClone(review);
+  const reviewed = previous.licenseInventory.components.find(c => c.id === "pgvector")!;
+  reviewed.noticeSignatures = [
+    "Copyright (c) YYYY, Example Group | Permission to use is hereby granted",
+    "licence file LICENSE sha256:" + "1".repeat(64),
+  ];
+  const measured = (edit: (component: typeof reviewed, all: Review) => void): Review => {
+    const draft = structuredClone(previous);
+    edit(draft.licenseInventory.components.find(c => c.id === "pgvector")!, draft);
+    return draft;
+  };
+  const propose = (draft: Review, ...changes: SourceChange[]) =>
+    proposeReviews([{
+      target,
+      previous: tracked(previous),
+      draft: tracked(draft),
+      manifest,
+      tracked: tracked(previous).file,
+    }], changes, "base");
+  const stopped = (draft: Review, ...changes: SourceChange[]): UpdateStoppedError => {
+    try {
+      propose(draft, ...changes);
+    } catch (error) {
+      if (error instanceof UpdateStoppedError) return error;
+      throw error;
+    }
+    throw new Error("Expected the update to stop");
+  };
+
+  // Notice lines of a known holder in another combination are recorded, not a reason.
+  const rearranged = measured(component => {
+    component.noticeSignatures = [
+      "Portions Copyright (c) YYYY, Example Group",
+      "licence file LICENSE sha256:" + "1".repeat(64),
+    ];
+  });
+  const accepted = propose(rearranged, change("pgvector"));
+  expect(accepted.notes).toEqual([
+    target + ": pgvector: notice signatures: 1 added, 1 gone, no new copyright holder",
+  ]);
+  const proposal = accepted.proposals.get(target) as ReturnType<typeof tracked>["file"];
+  const refreshed = proposal.licenseInventory.components.find(c => c.id === "pgvector")!;
+  expect(refreshed.noticeSignatures).toEqual(
+    rearranged.licenseInventory.components.find(c => c.id === "pgvector")!.noticeSignatures,
+  );
+  expect(refreshed.evidence[0]).toContain("add no copyright holder and no license file.");
+  // The same difference in a component that is not an updated source still stops.
+  expect(stopped(rearranged, change("hypopg"))).toMatchObject({
+    reasons: [],
+    blockers: [target + ": licenses or notices changed for pgvector"],
+  });
+
+  // Every stop is an error before any proposal exists: a new holder, a reason of the archive comparison
+  // of any source, and a license file that only the built tree shows.
+  const holder = measured(component => {
+    component.noticeSignatures!.push("Copyright YYYY Acme Corp. All rights reserved.");
+  });
+  expect(stopped(holder, change("pgvector")).reasons).toEqual([
+    target + ": pgvector: new copyright holder: acme corp",
+  ]);
+  expect(stopped(previous, change("hypopg", { reasons: ["new license file: COPYING"] })).reasons)
+    .toEqual(["hypopg 1.0 to 1.1: new license file: COPYING"]);
+  // One entry that stops leaves no proposal for the entry that would have passed.
+  const entry = (draft: Review) => ({
+    target,
+    previous: tracked(previous),
+    draft: tracked(draft),
+    manifest,
+    tracked: tracked(previous).file,
+  } as const);
+  expect(proposeReviews([entry(rearranged)], [change("pgvector")], "base").proposals.size).toBe(1);
+  expect(() => proposeReviews([entry(rearranged), entry(holder)], [change("pgvector")], "base"))
+    .toThrow(
+      expect.objectContaining({
+        reasons: [target + ": pgvector: new copyright holder: acme corp"],
+        blockers: [],
+      }),
+    );
+  const licence = measured(component => {
+    component.noticeSignatures![1] = "licence file LICENSE sha256:" + "2".repeat(64);
+  });
+  expect(stopped(licence, change("pgvector")).blockers).toEqual([
+    "The built tree has a new or changed license file that the archive comparison did not report: LICENSE",
+  ]);
+  expect(
+    stopped(licence, change("pgvector", {
+      reasons: ["license file text changed: LICENSE"],
+      licenceFiles: ["LICENSE"],
+    })),
+  ).toMatchObject({
+    reasons: ["pgvector 1.0 to 1.1: license file text changed: LICENSE"],
+    blockers: [],
+  });
+
+  // A shipped notice may change its bytes only when the archive comparison found its notice text unchanged,
+  // also for another component that cites the same notice.
+  const notice = "notices/pgvector.txt";
+  const citing = previous.licenseInventory.components.find(c => c.id === "hypopg")!;
+  citing.notices.push(notice);
+  citing.noticeSha256[notice] = reviewed.noticeSha256[notice]!;
+  const shippedSha256 = reviewed.noticeSha256[notice]!;
+  // The reviews on the base still record the bytes of the previous release.
+  const stale = structuredClone(previous);
+  for (const id of ["pgvector", "hypopg"]) {
+    stale.licenseInventory.components.find(c => c.id === id)!.noticeSha256[notice] = "3".repeat(64);
+  }
+  const renew = (...changes: SourceChange[]) =>
+    proposeReviews([{
+      target,
+      previous: tracked(stale),
+      draft: tracked(previous),
+      manifest,
+      tracked: tracked(stale).file,
+    }], changes, "base");
+  const blockers = (run: () => unknown): readonly string[] => {
+    try {
+      run();
+    } catch (error) {
+      if (error instanceof UpdateStoppedError) return error.blockers;
+      throw error;
+    }
+    return [];
+  };
+  expect(blockers(() => renew(change("pgvector")))).toEqual([
+    target + ": licenses or notices changed for pgvector",
+  ]);
+  // The payload must hold the bytes that the comparison read, not any new bytes at that path.
+  expect(
+    blockers(() => renew(change("pgvector", { refreshedNotices: { [notice]: "4".repeat(64) } }))),
+  ).toEqual([target + ": shipped notice does not have the compared source bytes: " + notice]);
+  expect(
+    renew(change("pgvector", { refreshedNotices: { [notice]: shippedSha256 } })).proposals.size,
+  ).toBe(1);
+  // A cited notice that no longer ships is never a refreshed notice: the citation must not vanish unseen.
+  const dropped = measured(component => {
+    component.notices = component.notices.filter(path => path !== notice);
+    delete component.noticeSha256[notice];
+  });
+  expect(stopped(dropped, change("pgvector")).blockers).toEqual([
+    target + ": licenses or notices changed for pgvector",
+  ]);
+
+  // A recorded source review can cover a changed license file. The evidence then names that file.
+  const relicensed = measured(component => {
+    component.noticeSignatures![1] = "licence file LICENSE sha256:" + "2".repeat(64);
+  });
+  const assessed = propose(relicensed, change("pgvector", { licenceFiles: ["LICENSE"] })).proposals
+    .get(target) as ReturnType<typeof tracked>["file"];
+  expect(assessed.licenseInventory.components.find(c => c.id === "pgvector")!.evidence[0])
+    .toContain("only the license file changes that the source review below covers: LICENSE.");
+
+  // A difference outside the rules does not hide a reason found before it on the same target.
+  const unexplained = measured(component => {
+    component.noticeSignatures!.push("Copyright YYYY Acme Corp. All rights reserved.");
+    component.files.push("share/extension/unexpected.txt");
+  });
+  expect(stopped(unexplained, change("pgvector"))).toMatchObject({
+    reasons: [target + ": pgvector: new copyright holder: acme corp"],
+    blockers: [target + ": unexplained file in pgvector: share/extension/unexpected.txt"],
+  });
+
+  // One run reports the findings of all sources and targets. Upstream text is shown as data: its own
+  // backticks cannot end the fence around it.
+  const archive = change("hypopg", {
+    reasons: ["license file text changed: COPYING"],
+    diffs: { COPYING: "-old terms\n+``` @maintainer new terms" },
+  });
+  const both = stopped(holder, change("pgvector"), archive);
+  expect(both.reasons).toEqual([
+    "hypopg 1.0 to 1.1: license file text changed: COPYING",
+    target + ": pgvector: new copyright holder: acme corp",
+  ]);
+  const summary = stopSummary(both, [archive]);
+  expect(summary).toContain("- " + both.reasons[0] + "\n- " + both.reasons[1]);
+  expect(summary).toContain("````diff\nCOPYING\n-old terms\n+``` @maintainer new terms\n````");
 });
 
 it("binds Windows member reuse to reviewed receipts and current image bytes", () => {

@@ -12,6 +12,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   type ArtifactTarget,
   type HostEvidence,
+  ReviewPendingError,
   validateArtifact,
 } from "../binaries/artifact/artifact.ts";
 import {
@@ -301,18 +302,22 @@ it(
       target,
       "kernel32.dll, advapi32.dll",
     );
-    const files = { "notices/pgvector.txt": "a changed license text" };
+    const files = {
+      "notices/pgvector.txt": "a changed license text",
+      "notices/hypopg.txt": "another changed license text",
+    };
     const changed = await directory();
     await createCandidate(changed, target, { hostEvidence: changedEvidence, files });
     const { review, changes } = mergeReview(await draftReview(changed, target), tracked);
     expect(changes).toEqual([
       "pgvector: license notice changed: notices/pgvector.txt",
+      "hypopg: license notice changed: notices/hypopg.txt",
       "host requirements: libraries added: advapi32.dll",
     ]);
     const pending = review.licenseInventory.components.filter(component =>
       component.status === "pending"
     );
-    expect(pending.map(component => component.id)).toEqual(["pgvector"]);
+    expect(pending.map(component => component.id)).toEqual(["pgvector", "hypopg"]);
     for (const component of pending) {
       // The previous licenses are a starting point; the evidence must be written again.
       expect(component).toMatchObject({ licenses: ["MIT"], evidence: [] });
@@ -330,7 +335,15 @@ it(
       hostEvidence: changedEvidence,
       files,
     });
-    await expect(validateArtifact(blocked, target)).rejects.toThrow("unresolved");
+    // The message names the target and every pending component, for a build log without a stack trace.
+    const refusal = await validateArtifact(blocked, target).catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(ReviewPendingError);
+    expect(refusal).toMatchObject({
+      target,
+      pending: ["pgvector", "hypopg", "host requirements"],
+      message: "Native artifact: release license inventory is unresolved for " + target
+        + ": review pending for pgvector, hypopg, host requirements",
+    });
     const release = await releaseCandidate(complete(review), target, {
       hostEvidence: changedEvidence,
       files,

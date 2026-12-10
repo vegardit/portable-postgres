@@ -9,13 +9,37 @@ import { type ArtifactManifest, payloadHashes } from "../artifact/artifact.ts";
 import { componentDifference, type parseReview, reviewFileFor } from "../artifact/review.ts";
 import { extensionLibraries, windowsImageOwner } from "../artifact/runtime-layout.ts";
 import { compareLinkReceipts } from "../windows/review-links.ts";
+import { signatureFindings, UpdateStoppedError } from "./update-rules.ts";
 
-export type SourceChange = { id: string; from: string; to: string; evidence: string };
+/** One updated source with what the comparison of its two archives found. */
+export type SourceChange = {
+  id: string;
+  from: string;
+  to: string;
+  fromSha256: string;
+  toSha256: string;
+  evidence: string;
+  /** Why the archives alone already stop the update. */
+  reasons: string[];
+  notes: string[];
+  /** Source paths whose license text is new or changed. */
+  licenceFiles: string[];
+  /** Payload notices whose bytes changed while their notice text did not, with the SHA-256 of the new bytes. */
+  refreshedNotices: Record<string, string>;
+  /** The text diff of each changed license file or shipped notice that is a reason, by source path. */
+  diffs: Record<string, string>;
+};
 type Tracked = ReturnType<typeof parseReview>;
 
 /** Both receipts have to match the classified member digests in the corresponding reviews. */
 export type WindowsReceipts = { previous: string; current: string };
 
+/**
+ * The review of one target for the measured update, with the reasons that still need a person. The review
+ * may be published only when no reason is left, here or in any source's archive comparison. A difference
+ * that the updater cannot explain at all is an error; it carries the reasons found up to that point, so
+ * that one run still reports both.
+ */
 export function refreshedReview(
   base: Tracked,
   draft: Tracked,
@@ -23,8 +47,45 @@ export function refreshedReview(
   changes: readonly SourceChange[],
   baseCommit: string,
   receipts?: WindowsReceipts,
+): { file: Tracked["file"]; reasons: string[]; notes: string[] } {
+  const reasons: string[] = [];
+  const notes: string[] = [];
+  try {
+    return {
+      file: measuredReview({ base, draft }, manifest, changes, baseCommit, { reasons, notes },
+        receipts),
+      reasons,
+      notes,
+    };
+  } catch (error) {
+    if (reasons.length === 0) throw error;
+    throw new UpdateStoppedError(reasons, [(error as Error).message]);
+  }
+}
+
+/** Refreshes one target's review and adds what it finds to `found` as it goes. */
+function measuredReview(
+  { base, draft }: { base: Tracked; draft: Tracked },
+  manifest: ArtifactManifest,
+  changes: readonly SourceChange[],
+  baseCommit: string,
+  { reasons, notes }: { reasons: string[]; notes: string[] },
+  receipts?: WindowsReceipts,
 ): Tracked["file"] {
+  // Another component can cite an updated source's notice, as an extension cites PostgreSQL's license.
+  const refreshedNotices = new Map(
+    changes.flatMap(change => Object.entries(change.refreshedNotices)),
+  );
   const target = manifest.target;
+  const files = payloadHashes(manifest);
+  for (const [notice, sha256] of refreshedNotices) {
+    // Also when the reviewed hash happens to equal the payload: the build must ship the compared file.
+    if (files.get(notice) !== sha256) {
+      throw new Error(
+        target + ": shipped notice does not have the compared source bytes: " + notice,
+      );
+    }
+  }
   const old = base.review.licenseInventory;
   const current = structuredClone(draft.review);
   const components = current.licenseInventory.components;
@@ -36,7 +97,6 @@ export function refreshedReview(
     throw new Error(target + ": component inventory or host prerequisites need review");
   }
   const replacements = new Map<string, string>();
-  const files = payloadHashes(manifest);
   for (const change of changes) {
     for (const ext of manifest.extensions.filter(candidate => candidate.sourceId === change.id)) {
       const prior = extensionLibraries(change.id, ext.name, change.from, target);
@@ -68,12 +128,31 @@ export function refreshedReview(
     const renamed = [...replacements].filter(([path]) => previous.files.includes(path));
     for (const [, path] of renamed) if (!component.files.includes(path)) component.files.push(path);
     const delta = componentDifference(previous, component);
-    if (delta.noticesChanged.length > 0 || delta.signaturesAdded.length > 0
-      || delta.signaturesGone.length > 0
+    // A notice may change its bytes only where the archive comparison found its notice text unchanged.
+    // The payload must hold exactly the bytes that the comparison read, not any new bytes at that path.
+    // A notice that no longer ships has no hash and is never accepted this way.
+    // The reviewed hash needs no check against the old source file: validation bound it to the payload of
+    // the base build, and an updater commit cannot change how a build produces its notices.
+    const notices = delta.noticesChanged.filter(notice =>
+      !component.notices.includes(notice) || !previous.notices.includes(notice)
+      || component.noticeSha256[notice] === undefined
+      || refreshedNotices.get(notice) !== component.noticeSha256[notice]
+    );
+    const signaturesChanged = delta.signaturesAdded.length > 0 || delta.signaturesGone.length > 0;
+    // Only an updated source may differ in its signatures; any other component keeps the strict comparison.
+    // A source that its archive comparison already stops has reasons that name the changed notice.
+    if ((notices.length > 0 && !(source && source.reasons.length > 0))
+      || (signaturesChanged && !source)
       || !isDeepStrictEqual(previous.licenses.toSorted(), component.licenses.toSorted()))
     {
       throw new Error(target + ": licenses or notices changed for " + component.id);
     }
+    const signatures = signaturesChanged
+      ? signatureFindings(previous.noticeSignatures ?? [], component.noticeSignatures ?? [],
+        source!.licenceFiles)
+      : { reasons: [], notes: [] };
+    reasons.push(...signatures.reasons.map(reason => component.id + ": " + reason));
+    notes.push(...signatures.notes.map(note => component.id + ": " + note));
     const owned = manifest.extensions.filter(ext => ext.sourceId === source?.id);
     const ownsSql = (path: string, mustShip: boolean): boolean => owned.some(ext => {
       const prefix = "share/extension/" + ext.name + "--";
@@ -101,8 +180,16 @@ export function refreshedReview(
       || delta.toolchain;
     component.evidence = changed
       ? [
-        "Continues the " + component.id + " review for " + target + " at " + baseCommit
-        + ". Shipped notices and source notice signatures match.",
+        "Continues the " + component.id + " review for " + target + " at " + baseCommit + ". "
+        + (signaturesChanged || delta.noticesChanged.length > 0
+          ? "The notice text of every shipped notice matches, and the source notice signatures add no"
+            + " copyright holder and "
+            // Only a recorded source review lets a change of license files reach this point.
+            + (source && source.licenceFiles.length > 0
+              ? "only the license file changes that the source review below covers: "
+                + source.licenceFiles.join(", ") + "."
+              : "no license file.")
+          : "Shipped notices and source notice signatures match."),
         ...source ? [source.evidence] : [],
         ...renamed.map(([from, to]) => "Retained file credit from " + from + " on " + to + "."),
         ...delta.toolchain
