@@ -88,7 +88,7 @@
           "lib/pgoutput.dylib",
           "lib/plpgsql.dylib",
           "lib/plpgsql_check.dylib",
-          "lib/timescaledb-2.32.1.dylib",
+          "lib/timescaledb-2.32.2.dylib",
           "lib/timescaledb.dylib",
           "lib/unaccent.dylib",
           "lib/utf8_and_big5.dylib",
@@ -1187,8 +1187,8 @@
         ],
         "toolchain": "Xcode 16.4 (16F6), bison (GNU Bison) 2.3, flex 2.6.4 Apple(flex-35)",
         "evidence": [
-          "Continues the postgresql review for macos-arm64 at 32f8c551a7051f7dcd19f0669e990ad0837d9737. Shipped notices and source notice signatures match.",
-          "Retained file credit from lib/timescaledb-2.32.0.dylib on lib/timescaledb-2.32.1.dylib."
+          "Continues the postgresql review for macos-arm64 at edbf601f78d810c3a9f09a06692fee836e6cdc37. Shipped notices and source notice signatures match.",
+          "Retained file credit from lib/timescaledb-2.32.1.dylib on lib/timescaledb-2.32.2.dylib."
         ]
       },
       {
@@ -1240,7 +1240,8 @@
           "share/extension/vector--0.8.4--0.8.5.sql",
           "share/extension/vector--0.8.5--0.8.6.sql",
           "share/extension/vector--0.8.6--0.8.7.sql",
-          "share/extension/vector--0.8.7.sql",
+          "share/extension/vector--0.8.7--1.0.0.sql",
+          "share/extension/vector--1.0.0.sql",
           "share/extension/vector.control"
         ],
         "notices": [
@@ -1255,10 +1256,8 @@
           "licence file LICENSE sha256:da5fbc1f146c0131f01680db7fb67998fb22524a6955871cfe79a45432236c04"
         ],
         "evidence": [
-          "Approved with the macOS target in 9427842 (macos-15 runner, Xcode 16.4). LICENSE (notices/pgvector.txt): PostgreSQL License, PGDG and the University of California.",
-          "Its 19 compiled sources and 8 headers carry no other notice.",
-          "The macOS build compiles the same sources and headers as the reviewed Linux build (macOS compiled-source inventory of 2026-11-23, compared with the Linux inventory of 2026-11-21).",
-          "All 3 notice signatures of the source tree were read. The others are its LICENSE, META.json and Dockerfile."
+          "Continues the pgvector review for macos-arm64 at edbf601f78d810c3a9f09a06692fee836e6cdc37. Shipped notices and source notice signatures match.",
+          "Compared pinned source archives 0.8.7 (cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85) to 1.0.0 (4c51677b5620bce4544f06b34e354805ce05662be58927ae6119ce54c4d15952) and found 78 changed paths. No license file is new or has a changed text, every file that ships as a notice keeps its notice text, and no changed path names a license that is new there and not approved for this source."
         ]
       },
       {
@@ -1268,88 +1267,89 @@
           "PostgreSQL"
         ],
         "files": [
-          "lib/timescaledb-2.32.1.dylib",
+          "lib/timescaledb-2.32.2.dylib",
           "lib/timescaledb.dylib",
           "notices/timescaledb-NOTICE",
           "notices/timescaledb.txt",
-          "share/extension/timescaledb--2.10.0--2.32.1.sql",
-          "share/extension/timescaledb--2.10.1--2.32.1.sql",
-          "share/extension/timescaledb--2.10.2--2.32.1.sql",
-          "share/extension/timescaledb--2.10.3--2.32.1.sql",
-          "share/extension/timescaledb--2.11.0--2.32.1.sql",
-          "share/extension/timescaledb--2.11.1--2.32.1.sql",
-          "share/extension/timescaledb--2.11.2--2.32.1.sql",
-          "share/extension/timescaledb--2.12.0--2.32.1.sql",
-          "share/extension/timescaledb--2.12.1--2.32.1.sql",
-          "share/extension/timescaledb--2.12.2--2.32.1.sql",
-          "share/extension/timescaledb--2.13.0--2.32.1.sql",
-          "share/extension/timescaledb--2.13.1--2.32.1.sql",
-          "share/extension/timescaledb--2.14.0--2.32.1.sql",
-          "share/extension/timescaledb--2.14.1--2.32.1.sql",
-          "share/extension/timescaledb--2.14.2--2.32.1.sql",
-          "share/extension/timescaledb--2.15.0--2.32.1.sql",
-          "share/extension/timescaledb--2.15.1--2.32.1.sql",
-          "share/extension/timescaledb--2.15.2--2.32.1.sql",
-          "share/extension/timescaledb--2.15.3--2.32.1.sql",
-          "share/extension/timescaledb--2.16.0--2.32.1.sql",
-          "share/extension/timescaledb--2.16.1--2.32.1.sql",
-          "share/extension/timescaledb--2.17.0--2.32.1.sql",
-          "share/extension/timescaledb--2.17.1--2.32.1.sql",
-          "share/extension/timescaledb--2.17.2--2.32.1.sql",
-          "share/extension/timescaledb--2.18.0--2.32.1.sql",
-          "share/extension/timescaledb--2.18.1--2.32.1.sql",
-          "share/extension/timescaledb--2.18.2--2.32.1.sql",
-          "share/extension/timescaledb--2.19.0--2.32.1.sql",
-          "share/extension/timescaledb--2.19.1--2.32.1.sql",
-          "share/extension/timescaledb--2.19.2--2.32.1.sql",
-          "share/extension/timescaledb--2.19.3--2.32.1.sql",
-          "share/extension/timescaledb--2.20.0--2.32.1.sql",
-          "share/extension/timescaledb--2.20.1--2.32.1.sql",
-          "share/extension/timescaledb--2.20.2--2.32.1.sql",
-          "share/extension/timescaledb--2.20.3--2.32.1.sql",
-          "share/extension/timescaledb--2.21.0--2.32.1.sql",
-          "share/extension/timescaledb--2.21.1--2.32.1.sql",
-          "share/extension/timescaledb--2.21.2--2.32.1.sql",
-          "share/extension/timescaledb--2.21.3--2.32.1.sql",
-          "share/extension/timescaledb--2.21.4--2.32.1.sql",
-          "share/extension/timescaledb--2.22.0--2.32.1.sql",
-          "share/extension/timescaledb--2.22.1--2.32.1.sql",
-          "share/extension/timescaledb--2.23.0--2.32.1.sql",
-          "share/extension/timescaledb--2.23.1--2.32.1.sql",
-          "share/extension/timescaledb--2.24.0--2.32.1.sql",
-          "share/extension/timescaledb--2.25.0--2.32.1.sql",
-          "share/extension/timescaledb--2.25.1--2.32.1.sql",
-          "share/extension/timescaledb--2.25.2--2.32.1.sql",
-          "share/extension/timescaledb--2.26.0--2.32.1.sql",
-          "share/extension/timescaledb--2.26.1--2.32.1.sql",
-          "share/extension/timescaledb--2.26.2--2.32.1.sql",
-          "share/extension/timescaledb--2.26.3--2.32.1.sql",
-          "share/extension/timescaledb--2.26.4--2.32.1.sql",
-          "share/extension/timescaledb--2.27.0--2.32.1.sql",
-          "share/extension/timescaledb--2.27.1--2.32.1.sql",
-          "share/extension/timescaledb--2.27.2--2.32.1.sql",
-          "share/extension/timescaledb--2.27.3--2.32.1.sql",
-          "share/extension/timescaledb--2.28.0--2.32.1.sql",
-          "share/extension/timescaledb--2.28.1--2.32.1.sql",
-          "share/extension/timescaledb--2.28.2--2.32.1.sql",
-          "share/extension/timescaledb--2.28.3--2.32.1.sql",
-          "share/extension/timescaledb--2.28.5--2.32.1.sql",
-          "share/extension/timescaledb--2.29.0--2.32.1.sql",
-          "share/extension/timescaledb--2.29.1--2.32.1.sql",
-          "share/extension/timescaledb--2.29.2--2.32.1.sql",
-          "share/extension/timescaledb--2.29.3--2.32.1.sql",
-          "share/extension/timescaledb--2.30.0--2.32.1.sql",
-          "share/extension/timescaledb--2.30.1--2.32.1.sql",
-          "share/extension/timescaledb--2.30.2--2.32.1.sql",
-          "share/extension/timescaledb--2.30.3--2.32.1.sql",
-          "share/extension/timescaledb--2.31.0--2.32.1.sql",
-          "share/extension/timescaledb--2.31.2--2.32.1.sql",
-          "share/extension/timescaledb--2.32.0--2.32.1.sql",
-          "share/extension/timescaledb--2.32.1.sql",
-          "share/extension/timescaledb--2.9.0--2.32.1.sql",
-          "share/extension/timescaledb--2.9.1--2.32.1.sql",
-          "share/extension/timescaledb--2.9.2--2.32.1.sql",
-          "share/extension/timescaledb--2.9.3--2.32.1.sql",
+          "share/extension/timescaledb--2.10.0--2.32.2.sql",
+          "share/extension/timescaledb--2.10.1--2.32.2.sql",
+          "share/extension/timescaledb--2.10.2--2.32.2.sql",
+          "share/extension/timescaledb--2.10.3--2.32.2.sql",
+          "share/extension/timescaledb--2.11.0--2.32.2.sql",
+          "share/extension/timescaledb--2.11.1--2.32.2.sql",
+          "share/extension/timescaledb--2.11.2--2.32.2.sql",
+          "share/extension/timescaledb--2.12.0--2.32.2.sql",
+          "share/extension/timescaledb--2.12.1--2.32.2.sql",
+          "share/extension/timescaledb--2.12.2--2.32.2.sql",
+          "share/extension/timescaledb--2.13.0--2.32.2.sql",
+          "share/extension/timescaledb--2.13.1--2.32.2.sql",
+          "share/extension/timescaledb--2.14.0--2.32.2.sql",
+          "share/extension/timescaledb--2.14.1--2.32.2.sql",
+          "share/extension/timescaledb--2.14.2--2.32.2.sql",
+          "share/extension/timescaledb--2.15.0--2.32.2.sql",
+          "share/extension/timescaledb--2.15.1--2.32.2.sql",
+          "share/extension/timescaledb--2.15.2--2.32.2.sql",
+          "share/extension/timescaledb--2.15.3--2.32.2.sql",
+          "share/extension/timescaledb--2.16.0--2.32.2.sql",
+          "share/extension/timescaledb--2.16.1--2.32.2.sql",
+          "share/extension/timescaledb--2.17.0--2.32.2.sql",
+          "share/extension/timescaledb--2.17.1--2.32.2.sql",
+          "share/extension/timescaledb--2.17.2--2.32.2.sql",
+          "share/extension/timescaledb--2.18.0--2.32.2.sql",
+          "share/extension/timescaledb--2.18.1--2.32.2.sql",
+          "share/extension/timescaledb--2.18.2--2.32.2.sql",
+          "share/extension/timescaledb--2.19.0--2.32.2.sql",
+          "share/extension/timescaledb--2.19.1--2.32.2.sql",
+          "share/extension/timescaledb--2.19.2--2.32.2.sql",
+          "share/extension/timescaledb--2.19.3--2.32.2.sql",
+          "share/extension/timescaledb--2.20.0--2.32.2.sql",
+          "share/extension/timescaledb--2.20.1--2.32.2.sql",
+          "share/extension/timescaledb--2.20.2--2.32.2.sql",
+          "share/extension/timescaledb--2.20.3--2.32.2.sql",
+          "share/extension/timescaledb--2.21.0--2.32.2.sql",
+          "share/extension/timescaledb--2.21.1--2.32.2.sql",
+          "share/extension/timescaledb--2.21.2--2.32.2.sql",
+          "share/extension/timescaledb--2.21.3--2.32.2.sql",
+          "share/extension/timescaledb--2.21.4--2.32.2.sql",
+          "share/extension/timescaledb--2.22.0--2.32.2.sql",
+          "share/extension/timescaledb--2.22.1--2.32.2.sql",
+          "share/extension/timescaledb--2.23.0--2.32.2.sql",
+          "share/extension/timescaledb--2.23.1--2.32.2.sql",
+          "share/extension/timescaledb--2.24.0--2.32.2.sql",
+          "share/extension/timescaledb--2.25.0--2.32.2.sql",
+          "share/extension/timescaledb--2.25.1--2.32.2.sql",
+          "share/extension/timescaledb--2.25.2--2.32.2.sql",
+          "share/extension/timescaledb--2.26.0--2.32.2.sql",
+          "share/extension/timescaledb--2.26.1--2.32.2.sql",
+          "share/extension/timescaledb--2.26.2--2.32.2.sql",
+          "share/extension/timescaledb--2.26.3--2.32.2.sql",
+          "share/extension/timescaledb--2.26.4--2.32.2.sql",
+          "share/extension/timescaledb--2.27.0--2.32.2.sql",
+          "share/extension/timescaledb--2.27.1--2.32.2.sql",
+          "share/extension/timescaledb--2.27.2--2.32.2.sql",
+          "share/extension/timescaledb--2.27.3--2.32.2.sql",
+          "share/extension/timescaledb--2.28.0--2.32.2.sql",
+          "share/extension/timescaledb--2.28.1--2.32.2.sql",
+          "share/extension/timescaledb--2.28.2--2.32.2.sql",
+          "share/extension/timescaledb--2.28.3--2.32.2.sql",
+          "share/extension/timescaledb--2.28.5--2.32.2.sql",
+          "share/extension/timescaledb--2.29.0--2.32.2.sql",
+          "share/extension/timescaledb--2.29.1--2.32.2.sql",
+          "share/extension/timescaledb--2.29.2--2.32.2.sql",
+          "share/extension/timescaledb--2.29.3--2.32.2.sql",
+          "share/extension/timescaledb--2.30.0--2.32.2.sql",
+          "share/extension/timescaledb--2.30.1--2.32.2.sql",
+          "share/extension/timescaledb--2.30.2--2.32.2.sql",
+          "share/extension/timescaledb--2.30.3--2.32.2.sql",
+          "share/extension/timescaledb--2.31.0--2.32.2.sql",
+          "share/extension/timescaledb--2.31.2--2.32.2.sql",
+          "share/extension/timescaledb--2.32.0--2.32.2.sql",
+          "share/extension/timescaledb--2.32.1--2.32.2.sql",
+          "share/extension/timescaledb--2.32.2.sql",
+          "share/extension/timescaledb--2.9.0--2.32.2.sql",
+          "share/extension/timescaledb--2.9.1--2.32.2.sql",
+          "share/extension/timescaledb--2.9.2--2.32.2.sql",
+          "share/extension/timescaledb--2.9.3--2.32.2.sql",
           "share/extension/timescaledb.control"
         ],
         "notices": [
@@ -1408,9 +1408,9 @@
           "we skip license checks for: | the update script fragments, because the generated update scripts will | contain the license at top, and we don't want to repeat it in the middle | test/sql/dump which contains auto-generated code | src/chunk_adatptive since it's still in BETA"
         ],
         "evidence": [
-          "Continues the timescaledb review for macos-arm64 at 32f8c551a7051f7dcd19f0669e990ad0837d9737. Shipped notices and source notice signatures match.",
-          "Compared pinned source archives 2.32.0 (881b07882719b53b1fe08753a514c5717baaf9644698fd12d58f63a6a86f4ba0) to 2.32.1 (c49c9615b2b6623f1c3ad2813b850d4c577d6c65c43bb8eee4b255e1e1af4a9f) and found 116 changed paths. The archive scan found no changes to recognized license or notice files and no additional license terms matched by its rules.",
-          "Retained file credit from lib/timescaledb-2.32.0.dylib on lib/timescaledb-2.32.1.dylib."
+          "Continues the timescaledb review for macos-arm64 at edbf601f78d810c3a9f09a06692fee836e6cdc37. Shipped notices and source notice signatures match.",
+          "Compared pinned source archives 2.32.1 (c49c9615b2b6623f1c3ad2813b850d4c577d6c65c43bb8eee4b255e1e1af4a9f) to 2.32.2 (b103fd7fca14641f4aae1aa26b65497c78c56e1167f769b4d82e73137cc9cb52) and found 60 changed paths. No license file is new or has a changed text, every file that ships as a notice keeps its notice text, and no changed path names a license that is new there and not approved for this source.",
+          "Retained file credit from lib/timescaledb-2.32.1.dylib on lib/timescaledb-2.32.2.dylib."
         ]
       },
       {
@@ -1445,7 +1445,8 @@
           "share/extension/pg_textsearch--1.4.0--1.5.0.sql",
           "share/extension/pg_textsearch--1.5.0--1.5.1.sql",
           "share/extension/pg_textsearch--1.5.1--1.6.0.sql",
-          "share/extension/pg_textsearch--1.6.0.sql",
+          "share/extension/pg_textsearch--1.6.0--1.6.1.sql",
+          "share/extension/pg_textsearch--1.6.1.sql",
           "share/extension/pg_textsearch.control"
         ],
         "notices": [
@@ -1468,8 +1469,8 @@
           "licence file NOTICE sha256:7e5f8d9202f2cfc0cb385314fa6d3764b655fbf8887b4a1b37bcedad2cd2fc81"
         ],
         "evidence": [
-          "Continues the pg_textsearch review for macos-arm64 at 32f8c551a7051f7dcd19f0669e990ad0837d9737. Shipped notices and source notice signatures match.",
-          "Compared pinned source archives 1.5.1 (2e7fb76ed96176afc6d16cc5d095ced2cb233ff27fbeaa8c7bfffc82e02f7498) to 1.6.0 (83e455d462304bea03afc25fd92925c8e67551936e378903d9245d932d9a05b0) and found 117 changed paths. The archive scan found no changes to recognized license or notice files and no additional license terms matched by its rules."
+          "Continues the pg_textsearch review for macos-arm64 at edbf601f78d810c3a9f09a06692fee836e6cdc37. Shipped notices and source notice signatures match.",
+          "Compared pinned source archives 1.6.0 (83e455d462304bea03afc25fd92925c8e67551936e378903d9245d932d9a05b0) to 1.6.1 (ab8d12cf67ae5b838deed415b2e3a1fd2fae8e627d2ef4dcdf43d6be3f5445b3) and found 44 changed paths. No license file is new or has a changed text, every file that ships as a notice keeps its notice text, and no changed path names a license that is new there and not approved for this source."
         ]
       },
       {
@@ -1492,7 +1493,9 @@
           "share/extension/hypopg--1.4.3.sql",
           "share/extension/hypopg--1.4.4--1.4.5.sql",
           "share/extension/hypopg--1.4.4.sql",
+          "share/extension/hypopg--1.4.5--1.4.6.sql",
           "share/extension/hypopg--1.4.5.sql",
+          "share/extension/hypopg--1.4.6.sql",
           "share/extension/hypopg.control"
         ],
         "notices": [
@@ -1506,15 +1509,16 @@
           "HypoPG is an open source project, distributed under the `PostgreSQL licence | <https://opensource.org/licenses/postgresql>`_.",
           "This program is open source, licensed under the PostgreSQL License. | For license terms, see the LICENSE file. | Copyright (C) YYYY: Julien Rouhaud",
           "This program is open source, licensed under the PostgreSQL license. | For license terms, see the LICENSE file. | Copyright (C) YYYY: Julien Rouhaud",
+          "This program is open source, licensed under the PostgreSQL license. | For license terms, see the LICENSE file. | Copyright (C) YYYY: Julien Rouhaud | Check that the user has enough permission to use the hypothetical index.",
           "This program is open source, licensed under the PostgreSQL license. | For license terms, see the LICENSE file. | Copyright (c) YYYY, PostgreSQL Global Development Group",
+          "[2] Should you wish to do so, this project license does not prevent you from",
           "copyright = 'YYYY, Julien Rouhaud' | epub_copyright = copyright",
-          "licence file LICENSE sha256:fa713329f5c5fea7a1b1e0f7263a7818a35a634cbd63c99caa468dfd5619e1de"
+          "licence file LICENSE sha256:fa713329f5c5fea7a1b1e0f7263a7818a35a634cbd63c99caa468dfd5619e1de",
+          "make sure that the licenses are compatible beforehand."
         ],
         "evidence": [
-          "Approved with the macOS target in 9427842 (macos-15 runner, Xcode 16.4). LICENSE (notices/hypopg.txt): PostgreSQL License, PGDG and the University of California.",
-          "Its files by Julien Rouhaud state the PostgreSQL License and refer to LICENSE; the code it copies from PostgreSQL is under the same terms.",
-          "The macOS build compiles the same sources and headers as the reviewed Linux build (macOS compiled-source inventory of 2026-11-23, compared with the Linux inventory of 2026-11-21).",
-          "All 7 notice signatures of the source tree were read. The others are its LICENSE, META.json and documentation."
+          "Continues the hypopg review for macos-arm64 at edbf601f78d810c3a9f09a06692fee836e6cdc37. The notice text of every shipped notice matches, and the source notice signatures add no copyright holder and no license file.",
+          "Compared pinned source archives 1.4.5 (9d1981af0c55ac75ab4e2648e0050ee626c1af4c68b24259e3c744ff5211ce49) to 1.4.6 (29501c5815c6adfd6f63a08c00ecb61ae04d9355053e72b51b1acae5a9513a3e) and found 28 changed paths. No license file is new or has a changed text, every file that ships as a notice keeps its notice text, and no changed path names a license that is new there and not approved for this source."
         ]
       },
       {
@@ -1526,7 +1530,7 @@
         "files": [
           "lib/plpgsql_check.dylib",
           "notices/plpgsql_check.txt",
-          "share/extension/plpgsql_check--2.11.sql",
+          "share/extension/plpgsql_check--2.12.sql",
           "share/extension/plpgsql_check.control"
         ],
         "notices": [
@@ -1544,8 +1548,8 @@
           "licence file LICENSE sha256:40b35eecae9cb6e59aa52fe5fa3a39d80534efa99f7751e6834902d9cc92d447"
         ],
         "evidence": [
-          "Continues the plpgsql_check review for macos-arm64 at 32f8c551a7051f7dcd19f0669e990ad0837d9737. Shipped notices and source notice signatures match.",
-          "Compared pinned source archives 2.10.16 (b4734ffac4110348e8b963abb5b4f97cf0ade819ab92a74f0ddd47c4141288e3) to 2.11.1 (351ea79e6f77f69099697a13a8db9f9bc26fefbcb5669f5d929d0f300ccf5d48) and found 66 changed paths. The archive scan found no changes to recognized license or notice files and no additional license terms matched by its rules."
+          "Continues the plpgsql_check review for macos-arm64 at edbf601f78d810c3a9f09a06692fee836e6cdc37. Shipped notices and source notice signatures match.",
+          "Compared pinned source archives 2.11.1 (351ea79e6f77f69099697a13a8db9f9bc26fefbcb5669f5d929d0f300ccf5d48) to 2.12.1 (da676f4d95bb1ce6e18e82256337b36e58e130fa10a37dfe5343dbd33c5ba430) and found 40 changed paths. No license file is new or has a changed text, every file that ships as a notice keeps its notice text, and no changed path names a license that is new there and not approved for this source."
         ]
       },
       {
@@ -2202,10 +2206,10 @@
           "=head3 License Change | In previous versions, OpenSSL was licensed under the L<dual OpenSSL and SSLeay | licenses|https://www.openssl.org/source/license-openssl-ssleay.txt> | (both licenses apply). From OpenSSL 3.0 this is replaced by the | L<Apache License v2|https://www.openssl.org/source/apache-license-2.0.txt>. | =head1 COPYRIGHT | Copyright YYYY The OpenSSL Project Authors. All Rights Reserved. | Licensed under the Apache License 2.0 (the \"License\"). You may not use | this file except in compliance with the License. You can obtain a copy | in the file LICENSE in the source distribution or at | L<https://www.openssl.org/source/license.html>.",
           "Apache v2 license. | =head1 COPYRIGHT | Copyright YYYY The OpenSSL Project Authors. All Rights Reserved. | Licensed under the Apache License 2.0 (the \"License\"). You may not use | this file except in compliance with the License. You can obtain a copy | in the file LICENSE in the source distribution or at | L<https://www.openssl.org/source/license.html>.",
           "Changed the license to the Apache License v2.0. | Copyright text was shrunk to a boilerplate that points to the license",
-          "Copyright (C) YYYY Intel Corporation | Licensed under the OpenSSL license (the \"License\"). You may not use | this file except in compliance with the License. You can obtain a copy | in the file LICENSE in the source distribution or at | https://www.openssl.org/source/license.html",
           "Copyright (c) YYYY The Legion of the Bouncy Castle Inc. (https://www.bouncycastle.org) | SPDX-License-Identifier: MIT",
           "Copyright 2023The OpenSSL Project Authors. All Rights Reserved. | Licensed under the Apache License 2.0 (the \"License\"). You may not use | this file except in compliance with the License. You can obtain a copy | in the file LICENSE in the source distribution or at | https://www.openssl.org/source/license.html",
           "Copyright YYYY M. J. Dominus. | If in doubt, write to mjd-perl-template+@plover.com for a license. | =head1 COPYRIGHT AND LICENSE | This software is copyright (c) YYYY by Mark Jason Dominus <mjd@cpan.org>.",
+          "Copyright YYYY The OpenSSL Project Authors. All Rights Reserved. | Copyright (C) YYYY Intel Corporation | Licensed under the Apache License 2.0 (the \"License\"). You may not use | this file except in compliance with the License. You can obtain a copy | in the file LICENSE in the source distribution or at | https://www.openssl.org/source/license.html",
           "Copyright YYYY The OpenSSL Project Authors. All Rights Reserved. | Copyright (c) YYYY David Gwynne <david@gwynne.id.au> | Licensed under the Apache License 2.0 (the \"License\"). You may not use | this file except in compliance with the License. You can obtain a copy | in the file LICENSE in the source distribution or at | https://www.openssl.org/source/license.html | under BSD license. | under OpenSSL Apache 2.0 license.",
           "Copyright YYYY The OpenSSL Project Authors. All Rights Reserved. | Copyright (c) YYYY The OpenTSA Project. All rights reserved. | Licensed under the Apache License 2.0 (the \"License\"). You may not use | this file except in compliance with the License. You can obtain a copy | in the file LICENSE in the source distribution or at | https://www.openssl.org/source/license.html",
           "Copyright YYYY The OpenSSL Project Authors. All Rights Reserved. | Copyright (c) YYYY Timo Teräs <timo.teras@gmail.com> | Licensed under the Apache License 2.0 (the \"License\"). You may not use | this file except in compliance with the License. You can obtain a copy | in the file LICENSE in the source distribution or at | https://www.openssl.org/source/license.html",
@@ -2257,7 +2261,6 @@
           "Copyright YYYY The OpenSSL Project Authors. All Rights Reserved. | Licensed under the Apache License 2.0 (the \"License\"). You may not use | this file except in compliance with the License. You can obtain a copy | in the file LICENSE in the source distribution or at | https://www.openssl.org/source/license.html | Copyright YYYY-$YEAR The OpenSSL Project Authors. All Rights Reserved.",
           "Copyright YYYY The OpenSSL Project Authors. All Rights Reserved. | Licensed under the Apache License 2.0 (the \"License\"). You may not use | this file except in compliance with the License. You can obtain a copy | in the file LICENSE in the source distribution or at | https://www.openssl.org/source/license.html | Copyright YYYY-$YEAR The OpenSSL Project Authors. All Rights Reserved. | Licensed under the Apache License 2.0 (the \\\"License\\\"). You may not use",
           "Copyright YYYY The OpenSSL Project Authors. All Rights Reserved. | Licensed under the Apache License 2.0 (the \"License\"). You may not use | this file except in compliance with the License. You can obtain a copy | in the file LICENSE in the source distribution or at | https://www.openssl.org/source/license.html | Licensed under the Apache License 2.0 (the \"License\"); | you may not use this file except in compliance with the License. | You may obtain a copy of the License at | or in the file LICENSE in the source distribution.",
-          "Copyright YYYY The OpenSSL Project Authors. All Rights Reserved. | Licensed under the Apache License 2.0 (the \"License\"). You may not use | this file except in compliance with the License. You can obtain a copy | in the file LICENSE in the source distribution or at | https://www.openssl.org/source/license.html | Licensed under the OpenSSL license (the \"License\"). You may not use | forms are granted according to the OpenSSL license.",
           "Copyright YYYY The OpenSSL Project Authors. All Rights Reserved. | Licensed under the Apache License 2.0 (the \"License\"). You may not use | this file except in compliance with the License. You can obtain a copy | in the file LICENSE in the source distribution or at | https://www.openssl.org/source/license.html | Public domain ###",
           "Copyright YYYY The OpenSSL Project Authors. All Rights Reserved. | Licensed under the Apache License 2.0 (the \"License\"). You may not use | this file except in compliance with the License. You can obtain a copy | in the file LICENSE in the source distribution or at | https://www.openssl.org/source/license.html | Public domain.",
           "Copyright YYYY The OpenSSL Project Authors. All Rights Reserved. | Licensed under the Apache License 2.0 (the \"License\"). You may not use | this file except in compliance with the License. You can obtain a copy | in the file LICENSE in the source distribution or at | https://www.openssl.org/source/license.html | The module is licensed under 2-clause BSD license. October 2012. | All rights reserved.",
@@ -2293,7 +2296,6 @@
           "Copyright YYYY The OpenSSL Project Authors. All Rights Reserved. | Licensed under the Apache License 2.0 (the \"License\"); | you may not use this file except in compliance with the License. | You may obtain a copy of the License at | https://www.openssl.org/source/license.html | or in the file LICENSE in the source distribution.",
           "Copyright YYYY The OpenSSL Project Authors. All Rights Reserved. | Licensed under the Apache License 2.0 (the >License>). You may not use | this file except in compliance with the License. You can obtain a copy | in the file LICENSE in the source distribution or at | https://www.openssl.org/source/license.html",
           "Copyright YYYY The OpenSSL Project Authors. All Rights Reserved. | Licensed under the Apache License 2.0 (the License). You may not use | this file except in compliance with the License. You can obtain a copy | in the file LICENSE in the source distribution or at | https://www.openssl.org/source/license.html",
-          "Copyright YYYY The OpenSSL Project Authors. All Rights Reserved. | Licensed under the OpenSSL license (the \"License\"). You may not use | this file except in compliance with the License. You can obtain a copy | in the file LICENSE in the source distribution or at | https://www.openssl.org/source/license.html",
           "LICENSE",
           "License Agreement] (CLA), giving us permission to use your code. | [Contributor License Agreement]: <https://www.openssl.org/policies/cla.html> | Copyright 20xx-20yy The OpenSSL Project Authors. All Rights Reserved. | Licensed under the Apache License 2.0 (the \"License\"). You may not use | this file except in compliance with the License. You can obtain a copy | in the file LICENSE in the source distribution or at | https://www.openssl.org/source/license.html",
           "Licensed under the Apache License 2.0 (the \"License\"). You may not use | this file except in compliance with the License. You can obtain a copy | in the file LICENSE in the source distribution or at | https://www.openssl.org/source/license.html",
@@ -2318,8 +2320,8 @@
           "ÎG©jW"
         ],
         "evidence": [
-          "The pinned OpenSSL distribution builds libcrypto and libssl with Apache-2.0 terms retained in notices/openssl.txt. The recipe disables applications, engines and loadable modules. The Perl generators and test certificates are outside the shipped runtime.",
-          "Release dry run 45710944049 on macos-arm64: the source pins, source notice signatures and retained notice hashes match the reviewed Linux arm64 build. The files listed here are the payload of this target."
+          "Continues the openssl review for macos-arm64 at edbf601f78d810c3a9f09a06692fee836e6cdc37. The notice text of every shipped notice matches, and the source notice signatures add no copyright holder and no license file.",
+          "Compared pinned source archives 3.5.9 (603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a) to 3.5.10 (809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03) and found 187 changed paths. No license file is new or has a changed text, every file that ships as a notice keeps its notice text, and no changed path names a license that is new there and not approved for this source."
         ]
       },
       {
