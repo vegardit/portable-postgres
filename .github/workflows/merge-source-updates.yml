@@ -31,6 +31,7 @@ jobs:
     env:
       GH_REPO: ${{ github.repository }}
       RUN_ID: ${{ github.event.workflow_run.id }}
+      RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
       RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
       HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
     steps:
@@ -61,8 +62,8 @@ jobs:
           # Closes the PR if GitHub does not mark it merged after the push to main.
           permission-pull-requests: write
 
-      - name: Create token for the PR description
-        if: steps.review.outputs.action
+      - name: Create token for the PR description and comments
+        if: steps.review.outputs.action || steps.review.outputs.notice
         id: description
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -70,6 +71,14 @@ jobs:
           private-key: ${{ secrets.PR_UPDATER_APP_PRIVATE_KEY }}
           permission-contents: read
           permission-pull-requests: write
+
+      # GitHub notifies nobody of a failed Build that the App started, so a comment tells the maintainers.
+      - name: Tell the maintainers that the update stopped
+        if: steps.review.outputs.notice
+        env:
+          GH_TOKEN: ${{ steps.description.outputs.token }}
+          APP_SLUG: ${{ steps.description.outputs.app-slug }}
+        run: node binaries/sources/finish-update.ts notice
 
       - name: Reconcile the tested PR description before merge
         if: steps.review.outputs.action == 'merge'

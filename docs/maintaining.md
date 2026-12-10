@@ -77,6 +77,10 @@ The updater never merges it, and nobody should merge it by hand: the new commit 
 A pending review alone never fails a Build of the bot's pull request into `main`.
 For another base branch it fails as for any other change, and the maintainer who started the run updates the review files.
 When an update stops, the failing step says who has to act and how.
+GitHub notifies nobody of a failed Build that the App started, so the finalizer also comments on the pull request,
+once per Build attempt. Watch the repository with **All Activity** to receive these comments;
+the default, **Participating and @mentions**, does not report them.
+The comment names the jobs that did not pass, or, for a stopped license review, lists its findings.
 Once the native Build passes, the App rechecks the live PR and pushes the tested head commit to `main`.
 When the push connects, Git checks that the PR branch still points to the tested commit.
 When the server applies the update, it advances `main` only from the tested base to that commit.
@@ -167,8 +171,9 @@ The native build checks that the sources CMake lists for the LZ4 shared library 
 For the Apache-only TimescaleDB build, it checks the listed translation units for `tsl/` paths and Timescale License declarations.
 
 If an update stops, the step **Prepare: source update reviews** of the comparison job fails.
-Its log and the job summary say what a maintainer can do,
+Its log, the job summary and the comment on the pull request say what a maintainer can do,
 and list the reasons of all sources and all targets, with the text diff of each changed license text.
+Upstream text appears only inside code blocks, where it cannot mention anyone or add links.
 Findings that need a license decision are listed separately from differences that the updater cannot carry forward at all,
 such as an unexplained payload file.
 Such a difference ends the check of its target, so that target can have further findings after it is resolved.

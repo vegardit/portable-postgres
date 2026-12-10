@@ -14,6 +14,15 @@ import { repositoryPath, root } from "../paths.ts";
 import { capture } from "../process.ts";
 import { releaseAt, revisionPins } from "./git-pins.ts";
 import { formatUpdateSummary, pinChanges } from "./update.ts";
+import {
+  type FailedJob,
+  formatFailedBuild,
+  formatNotice,
+  formatStop,
+  noticeMarker,
+  type StopRecord,
+  stopRecord,
+} from "./update-notice.ts";
 import { nativeReleaseTag } from "./version.ts";
 import {
   inspectUpdateBranch,
@@ -22,7 +31,12 @@ import {
   updateBranchTip,
 } from "./update-branch.ts";
 
-type Job = { name: string; conclusion: string; steps: Array<{ name: string; conclusion: string }> };
+type Job = {
+  name: string;
+  conclusion: string;
+  html_url?: string;
+  steps: Array<{ name: string; conclusion: string }>;
+};
 
 /**
  * The steps of the Build workflow that run only for an unfinished Build of the updater's branch: in a
@@ -104,6 +118,70 @@ function testedPullNumber(input: unknown): number | undefined {
   return pr.data.number;
 }
 
+const prepareReviewsStep = "Prepare: source update reviews";
+const noticeFile = "source-update-notice.md";
+// GitHub refuses a comment over 65,536 characters; the rest of the comment is short.
+const noticeLimit = 60_000;
+const stoppedDecisions = z.object({ head: z.string(), stopped: stopRecord });
+
+/**
+ * Writes the comment for a failed Build of the updater's pull request. GitHub notifies nobody of a failed
+ * Build that the App started, but a comment reaches whoever watches the repository. A stopped update gets its
+ * findings; any other failure gets the jobs to open.
+ */
+async function prepareNotice(
+  jobs: readonly Job[],
+  { repo, runId, head, temp, output }: {
+    repo: string;
+    runId: string;
+    head: string;
+    temp: string;
+    output: string;
+  },
+): Promise<void> {
+  const attempt = /^\d+$/.test(process.env["RUN_ATTEMPT"] ?? "")
+    ? process.env["RUN_ATTEMPT"]!
+    : "1";
+  const runUrl = (process.env["GITHUB_SERVER_URL"] ?? "https://github.com") + "/" + repo
+    + "/actions/runs/" + runId + "/attempts/" + attempt;
+  const failed = jobs.filter(job => !["success", "skipped", "neutral"].includes(job.conclusion));
+  let stop: StopRecord | undefined;
+  const stopped = jobs.some(job =>
+    job.name === "Compare targets"
+    && job.steps.some(step => step.name === prepareReviewsStep && step.conclusion === "failure")
+  );
+  if (stopped) {
+    try {
+      gh("run", "download", runId, "--name", "source-update-reviews", "--dir", output);
+      const record = stoppedDecisions.parse(
+        JSON.parse(await readFile(join(output, "decisions.json"), "utf8")),
+      );
+      if (record.head === head) stop = record.stopped;
+    } catch (error) {
+      // Then the step failed for another reason, and the comment points to its job like any failure.
+      console.log("The Build recorded no stopped update: " + (error as Error).message);
+    }
+  }
+  const link = (job: Job): FailedJob => ({ name: job.name, url: job.html_url ?? runUrl });
+  // The readiness job only sums up the others, and the comparison's failure is the stop itself.
+  const others = failed.filter(job =>
+    job.name !== "Native release readiness" && !(stop && job.name === "Compare targets")
+  );
+  let body: string;
+  if (stop) {
+    body = formatStop(stop, noticeLimit);
+    if (others.length > 0) {
+      body += "\nThese jobs did not pass either:\n\n"
+        + others.map(link).map(job => "- [" + job.name + "](" + job.url + ")").join("\n") + "\n";
+    }
+  } else {
+    body = formatFailedBuild((others.length > 0 ? others : failed).map(link));
+  }
+  await writeFile(join(temp, noticeFile),
+    formatNotice({ marker: noticeMarker(runId, attempt), body, runUrl }));
+  await appendFile(process.env["GITHUB_OUTPUT"]!, "notice=true\n");
+}
+
 /** Only the six tracked destinations are writable, regardless of what a Build artifact contains. */
 async function proposedReviews(directory: string): Promise<Map<string, string>> {
   const files = new Map<string, string>();
@@ -158,9 +236,13 @@ export async function finish(mode: string, repository: string = root): Promise<v
       gh("api", "--paginate", "--slurp",
         endpoint + "/actions/runs/" + runId + "/jobs?per_page=100"),
     ) as Array<{ jobs: Job[] }>;
-    const result = nativeResult(pages.flatMap(page => page.jobs));
+    const jobs = pages.flatMap(page => page.jobs);
+    const result = nativeResult(jobs);
     if (!result || process.env["RUN_CONCLUSION"] !== "success") {
       console.log("This Build did not complete all native checks through release review.");
+      if (process.env["RUN_CONCLUSION"] === "failure") {
+        await prepareNotice(jobs, { repo, runId, head, temp, output });
+      }
       return;
     }
     gh("run", "download", runId, "--name", "source-update-reviews", "--dir", output);
@@ -183,7 +265,24 @@ export async function finish(mode: string, repository: string = root): Promise<v
     await appendFile(process.env["GITHUB_OUTPUT"]!, "action=" + action + "\n");
     return;
   }
-  if (current.user.login !== process.env["APP_SLUG"] + "[bot]") return;
+  const bot = process.env["APP_SLUG"] + "[bot]";
+  if (current.user.login !== bot) return;
+  if (mode === "notice") {
+    const path = join(temp, noticeFile);
+    const marker = (await readFile(path, "utf8")).split("\n", 1)[0]!;
+    // A newer head gets a Build of its own, so this one has nothing more to say.
+    if (!matches(pull())) return;
+    const comments = (JSON.parse(
+      gh("api", "--paginate", "--slurp", endpoint + "/issues/" + number + "/comments?per_page=100"),
+    ) as Array<Array<{ body: string | null; user: { login: string } | null }>>).flat();
+    // A rerun of this workflow for the same Build attempt posts nothing new.
+    if (comments.some(comment => comment.user?.login === bot && comment.body?.startsWith(marker))) {
+      return;
+    }
+    gh("api", "--method", "POST", endpoint + "/issues/" + number + "/comments", "--field",
+      "body=@" + path, "--silent");
+    return;
+  }
   const release = releaseAt(repository, head);
   const expectedSummary = (): string =>
     formatUpdateSummary(release.version,

@@ -20,6 +20,7 @@ import {
 import { compareTargets } from "./artifact/compare.ts";
 import { pendingReviewAdvice } from "./artifact/review.ts";
 import { artifactTargets, isArtifactTarget } from "./artifact/runtime-layout.ts";
+import { readOptionalText } from "./files.ts";
 
 const [mode, targetOrArchive, pathOrDigest] = process.argv.slice(2);
 // act reports a hosted run too, but its artifact server takes no uploads.
@@ -36,22 +37,47 @@ if (mode === "archive") {
   }
   const readManifest = async (path: string): Promise<ArtifactManifest> =>
     parseArtifactManifest(await readFile(join(resolve(path), artifactManifestName), "utf8"));
-  // Each hosted upload has its target in its directory name. Require both the upload and its identity.
-  const [first, ...others] = targetOrArchive === "--require-all-targets"
-    ? await Promise.all(artifactTargets.map(async target => {
-      const manifest = await readManifest(join(pathOrDigest, "manifest-" + target));
+  const manifests: ArtifactManifest[] = [];
+  const missing: string[] = [];
+  if (targetOrArchive === "--require-all-targets") {
+    // Each hosted upload has its target in its directory name. Require both the upload and its identity.
+    for (const target of artifactTargets) {
+      const text = await readOptionalText(
+        join(resolve(pathOrDigest), "manifest-" + target, artifactManifestName),
+      );
+      if (text === undefined) {
+        missing.push(target);
+        continue;
+      }
+      const manifest = parseArtifactManifest(text);
       if (manifest.target !== target) {
         throw new Error(`Manifest describes ${manifest.target}, expected ${target}`);
       }
-      return manifest;
-    }))
-    : await Promise.all([targetOrArchive, pathOrDigest].map(readManifest));
-  const differences = compareTargets(first!, ...others);
-  for (const difference of differences) console.error(difference);
-  if (differences.length > 0) throw new Error("The installations ship different contents.");
-  console.log(
-    "The installations ship the same PostgreSQL version, source pins, and extension files.",
-  );
+      manifests.push(manifest);
+    }
+  } else {
+    manifests.push(...await Promise.all([targetOrArchive, pathOrDigest].map(readManifest)));
+  }
+  if (missing.length > 0) {
+    // A target job that failed or never got a runner uploads nothing. Its own log is where to look.
+    console.error(
+      "Cannot compare the targets: no manifest from "
+        + missing.map(target => '"Build (' + target + ')"').join(", ")
+        + ". That job failed or did not start; nothing is wrong in this one.\n"
+        + "Who acts: whoever looks after this run. Open the job named above. If it did not start"
+        + " (for example, GitHub found no runner), re-run the failed jobs; otherwise fix what its log"
+        + " reports.",
+    );
+    process.exitCode = 1;
+  } else {
+    const [first, ...others] = manifests;
+    const differences = compareTargets(first!, ...others);
+    for (const difference of differences) console.error(difference);
+    if (differences.length > 0) throw new Error("The installations ship different contents.");
+    console.log(
+      "The installations ship the same PostgreSQL version, source pins, and extension files.",
+    );
+  }
 } else if (mode === "reviewed") {
   if (!targetOrArchive) throw new Error("Expected the directory of the downloaded manifests.");
   // Without proposed review files nothing finishes a pending review, so each one needs its author.

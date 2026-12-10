@@ -31,6 +31,7 @@ import {
   shippedNoticeFiles,
   UpdateStoppedError,
 } from "./update-rules.ts";
+import { formatStop, type StopRecord } from "./update-notice.ts";
 
 // Only an assessment already present on the tested base can explain a substantive archive delta.
 // Binding both digests prevents reusing a decision after a tag changes or a release is skipped.
@@ -262,51 +263,23 @@ export async function buildReviews(
   return written;
 }
 
-/** A fence longer than any run of backticks in the text, so that upstream text cannot end it. */
-function fenced(text: string): string {
-  const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map(match => match[0].length));
-  const fence = "`".repeat(longest + 1);
-  return fence + "diff\n" + text + "\n" + fence;
+/** What the finalizer needs to tell a maintainer why the update stopped. */
+export function stopRecordOf(
+  stop: UpdateStoppedError,
+  changes: readonly SourceChange[],
+): StopRecord {
+  return {
+    reasons: [...stop.reasons],
+    blockers: [...stop.blockers],
+    diffs: changes.flatMap(change =>
+      Object.entries(change.diffs).map(([path, text]) => ({ source: change.id, path, text }))
+    ),
+  };
 }
 
 /** The findings of a stopped update as Markdown for the job summary. */
 export function stopSummary(stop: UpdateStoppedError, changes: readonly SourceChange[]): string {
-  const lines = [
-    "### Action needed by a maintainer: review this source update",
-    "",
-    "The updater could not carry the license review forward, so it proposed no review files."
-    + " Nobody else has to act, and the pull request stays open until a maintainer does one of these:",
-    "",
-    "- **Accept the changes:** complete the review files on this pull request, as described under"
-    + ' "Updating license and host evidence in your PR" in `CONTRIBUTING.md`.',
-    // An assessment accepts findings of the rules, not a difference outside them.
-    ...stop.reasons.length > 0
-      ? [
-        "- **Accept a license change of one archive for the updater:** record an assessment."
-        + " It covers only some findings, for example not a new copyright holder; see"
-        + ' "Reviewing an update from the bot" in `docs/maintaining.md`.',
-      ]
-      : [],
-    "- **Reject the update:** close the pull request.",
-    "",
-  ];
-  if (stop.reasons.length > 0) {
-    lines.push("These changes need a license decision:", "",
-      ...stop.reasons.map(reason => "- " + reason), "");
-  }
-  if (stop.blockers.length > 0) {
-    lines.push("These differences are outside what the updater can carry forward"
-      + " and need the manual review procedure:", "",
-      ...stop.blockers.map(blocker => "- " + blocker), "");
-  }
-  for (const change of changes) {
-    for (const [path, diff] of Object.entries(change.diffs)) {
-      // Upstream text is shown as data: inside a fence, where neither markup nor a mention takes effect.
-      lines.push("<details><summary>" + change.id + ": text change</summary>", "",
-        fenced(path + "\n" + diff), "", "</details>", "");
-    }
-  }
-  return lines.join("\n");
+  return formatStop(stopRecordOf(stop, changes));
 }
 
 const gh = (...args: string[]): string => capture("gh", args, { timeout: 120_000 }).trim();
@@ -420,6 +393,10 @@ async function prepareBuildReviews(): Promise<void> {
     const summary = process.env["GITHUB_STEP_SUMMARY"];
     if (summary) await appendFile(summary, report + "\n");
     console.error(report);
+    // The finalizer tells the maintainer on the pull request. No proposal is written on this path.
+    await writeFile(join(output, "decisions.json"),
+      JSON.stringify({ base, head, stopped: stopRecordOf(stop, changes) }, null, 2) + "\n");
+    await appendFile(process.env["GITHUB_OUTPUT"]!, "stopped=true\n");
     process.exitCode = 1;
     return;
   }

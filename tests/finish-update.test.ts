@@ -665,8 +665,8 @@ it("proposes reviews only when no source and no target has a reason to stop", as
     blockers: [target + ": unexplained file in pgvector: share/extension/unexpected.txt"],
   });
 
-  // One run reports the findings of all sources and targets. Upstream text is shown as data: its own
-  // backticks cannot end the fence around it.
+  // One run reports the findings of all sources and targets. Upstream text is shown as data, in a
+  // preformatted block that its own backticks cannot end.
   const archive = change("hypopg", {
     reasons: ["license file text changed: COPYING"],
     diffs: { COPYING: "-old terms\n+``` @maintainer new terms" },
@@ -686,8 +686,8 @@ it("proposes reviews only when no source and no target has a reason to stop", as
   const outside = stopSummary(new UpdateStoppedError([], ["unexplained payload file"]), []);
   expect(outside).toContain("### Action needed by a maintainer");
   expect(outside).not.toContain("record an assessment");
-  expect(summary).toContain("- " + both.reasons[0] + "\n- " + both.reasons[1]);
-  expect(summary).toContain("````diff\nCOPYING\n-old terms\n+``` @maintainer new terms\n````");
+  expect(summary).toContain("<pre>" + both.reasons[0] + "\n" + both.reasons[1] + "</pre>");
+  expect(summary).toContain("<pre>COPYING\n-old terms\n+``` @maintainer new terms</pre>");
 });
 
 it("binds Windows member reuse to reviewed receipts and current image bytes", () => {

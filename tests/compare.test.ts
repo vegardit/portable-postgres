@@ -38,7 +38,9 @@ it("requires a matching downloaded manifest for every hosted target", async () =
   }
   const missing = compare();
   expect(missing.status).not.toBe(0);
-  expect(missing.stderr).toContain("manifest-linux-arm64-glibc");
+  // A target job that did not finish is named as the place to look, without a stack trace.
+  expect(missing.stderr).toContain('no manifest from "Build (linux-arm64-glibc)"');
+  expect(missing.stderr).not.toContain("ENOENT");
   const location = join(downloads, "manifest-linux-arm64-glibc");
   await mkdir(location);
   await writeFile(join(location, artifactManifestName), JSON.stringify(manifest));

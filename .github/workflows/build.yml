@@ -473,7 +473,8 @@ jobs:
         run: node binaries/sources/build-reviews.ts
 
       - name: "Share: source update reviews"
-        if: steps.sources.outputs.changed != ''
+        # A stopped update shares only its findings, which the source updater posts on the pull request.
+        if: ${{ !cancelled() && (steps.sources.outputs.changed != '' || steps.sources.outputs.stopped == 'true') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: source-update-reviews
