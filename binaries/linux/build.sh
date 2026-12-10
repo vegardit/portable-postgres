@@ -74,10 +74,14 @@ done
 
 for extension in pgvector pg_textsearch hypopg plpgsql_check pg_cron; do
   echo "Building $extension against $(pg_config --version)"
-  # pgvector defaults to machine-specific instructions unless OPTFLAGS is explicitly empty.
-  make -C "$source_root/$extension" -j"$build_jobs" PG_CONFIG="$install_root/bin/pg_config" OPTFLAGS= \
+  # pgvector up to 0.8 defaults to machine-specific instructions unless OPTFLAGS is explicitly set.
+  optflags=
+  # pgvector takes FLT16_MAX from <float.h> where the compiler has a half-precision type, as on arm64.
+  # Alpine's clang reads the <float.h> of musl, which lacks the macro that the compiler's own header defines.
+  if [[ $extension == pgvector ]]; then optflags=-DFLT16_MAX=__FLT16_MAX__; fi
+  make -C "$source_root/$extension" -j"$build_jobs" PG_CONFIG="$install_root/bin/pg_config" OPTFLAGS="$optflags" \
     > "$work_root/$extension-build.log" 2>&1
-  make -C "$source_root/$extension" PG_CONFIG="$install_root/bin/pg_config" OPTFLAGS= install \
+  make -C "$source_root/$extension" PG_CONFIG="$install_root/bin/pg_config" OPTFLAGS="$optflags" install \
     > "$work_root/$extension-install.log" 2>&1
 done
 
