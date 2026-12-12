@@ -6,8 +6,8 @@
  */
 
 /**
- * The Windows server control without PostgreSQL, on every platform: `pg_ctl` is a script, the server's processes are
- * the pipe that they would hold, and `postmaster.pid` is a file that the script writes and removes.
+ * The Windows server control without PostgreSQL, on Windows only: `pg_ctl` is a script, the server's processes are the
+ * pipe that they would hold, and `postmaster.pid` is a file that the script writes and removes.
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -15,13 +15,13 @@ import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { type ServerExit, ServerLog, type ServerProcess } from "../src/server.ts";
 import { type PgCtlStart, startWindowsServer } from "../src/windows-server.ts";
+import { test } from "./windows-only.ts";
 
-/** A process ID that no process has: above Linux's largest, and no multiple of 4 as Windows' are. */
+/** A process ID that no process has: no multiple of 4, as Windows' are. */
 const deadPid = 4_194_305;
 
 /** `pg_ctl start` as the script plays it: a process ID, and the pipe that `pg_ctl` and the server hold. */
@@ -68,6 +68,8 @@ async function withScenario(
     readonly stop?: StopScript;
     readonly confirmIdentity?: (timeout: number) => Promise<string | undefined>;
     readonly started?: (pgCtl: FakeStart) => void;
+    /** Each read of the followed `server.log` first waits this many milliseconds. */
+    readonly slowLog?: number;
   },
   body: (scenario: Scenario) => Promise<void>,
 ): Promise<void> {
@@ -75,7 +77,15 @@ async function withScenario(
   const data = join(directory, "data");
   await mkdir(data);
   const logPath = join(directory, "server.log");
-  const log = new ServerLog(logPath, undefined, { follow: true });
+  const slowLog = options.slowLog;
+  const log = slowLog === undefined
+    ? new ServerLog(logPath, undefined, { follow: true })
+    : new (class extends ServerLog {
+      override async refresh(): Promise<void> {
+        await delay(slowLog);
+        await super.refresh();
+      }
+    })(logPath, undefined, { follow: true });
   const pgCtl = new FakeStart();
   const commands: string[] = [];
   const stop = options.stop ?? completes;
@@ -309,14 +319,114 @@ test("reports a server that two steps do not stop as running, and its late end a
   });
 });
 
-test("waits for a server that has not written postmaster.pid yet, and stops it", async () => {
+test("waits the start's deadline for a server that has not been ready, and stops it", async () => {
   await withScenario({}, async scenario => {
-    // pg_ctl has returned, and the server that its cmd.exe starts is still on its way.
-    const stopped = scenario.server.stop(2000);
+    // pg_ctl has returned, and the server that its cmd.exe starts is still on its way, longer than a step.
+    const stopped = scenario.server.stop(100, { startupTimeout: 2000 });
     await delay(300);
     assert.ok(!scenario.server.exited(), "a server without postmaster.pid yet has not ended");
     await scenario.writePidFile(pidFile(process.pid, "ready"));
     assert.deepEqual(await stopped, { code: 0, signal: null });
+  });
+});
+
+test("releases a server that is not ready within the start's deadline, and sends it nothing", async () => {
+  for (const written of [false, true]) {
+    await withScenario({}, async scenario => {
+      // Without postmaster.pid, or with the process ID of a postmaster that is still starting.
+      if (written) await scenario.writePidFile(`${process.pid}\n`);
+      await assert.rejects(scenario.server.stop(100, { startupTimeout: 300 }), (error: unknown) => {
+        assert.match(String(error), /not ready within 300 ms.*no stop signal.*no longer waits/s);
+        assert.match(String(error),
+          written ? new RegExp(`may still run as process ${process.pid};`) : /may still start;/);
+        assert.match(String(error), /; "pg_ctl" stop -D ".+" -m fast ends it\.$/);
+        return true;
+      });
+      assert.deepEqual(scenario.commands, []);
+      assert.ok(scenario.pgCtl.stderr.destroyed,
+        "the wrapper's end of the pipe is closed, so Node can exit");
+      assert.ok(!scenario.server.exited(), "nothing reported an end");
+      assert.ok(!scenario.server.processesEnded(), "the directory must be kept");
+    });
+  }
+});
+
+test("releases, in the failed start's cleanup, a server whose identity it cannot confirm", async () => {
+  await withScenario({
+    confirmIdentity: () => Promise.resolve("psql did not finish within 300 ms"),
+  }, async scenario => {
+    await ready(scenario);
+    await assert.rejects(scenario.server.stop(300, {}), (error: unknown) => {
+      assert.match(String(error),
+        /could not confirm .* psql did not finish within 300 ms\. The wrapper no longer waits for its end\./);
+      assert.match(String(error), new RegExp(`may still run as process ${process.pid};`));
+      return true;
+    });
+    assert.deepEqual(scenario.commands, []);
+    assert.ok(scenario.pgCtl.stderr.destroyed,
+      "the wrapper's end of the pipe is closed, so Node can exit");
+    assert.ok(!scenario.server.exited(), "nothing reported an end");
+    assert.ok(!scenario.server.processesEnded(), "the directory must be kept");
+  });
+});
+
+test("returns an end that comes while the failed start's cleanup gives up on a server", async () => {
+  // The last process ends just before the wait for readiness runs out, and the slow log delays the end's report, so
+  // the cleanup gives up on a server whose pipe has already closed.
+  await withScenario({ slowLog: 1000 }, async scenario => {
+    setTimeout(() => scenario.endProcesses(), 150);
+    assert.deepEqual(await scenario.server.stop(100, { startupTimeout: 300 }), unknown);
+    assert.ok(scenario.server.processesEnded());
+  });
+});
+
+test("returns an end that makes the identity query fail, instead of failing", async () => {
+  let crash = (): void => {};
+  await withScenario({
+    confirmIdentity: () => {
+      crash();
+      return Promise.resolve("server closed the connection unexpectedly");
+    },
+  }, async scenario => {
+    await ready(scenario);
+    // The postmaster crashes during the query: it leaves postmaster.pid behind, and its processes end.
+    crash = () => setTimeout(() => scenario.endProcesses(), 100);
+    assert.deepEqual(await scenario.server.stop(1000), unknown);
+    assert.deepEqual(scenario.commands, []);
+    assert.ok(scenario.server.processesEnded());
+  });
+});
+
+test("returns the end of a crashed server that is reported only after the identity query's grace", async () => {
+  let crash = (): void => {};
+  // Reading the log, which the report of the end does twice, outlasts the second that the stop grants the end.
+  await withScenario({
+    slowLog: 1500,
+    confirmIdentity: () => {
+      crash();
+      return Promise.resolve("server closed the connection unexpectedly");
+    },
+  }, async scenario => {
+    await ready(scenario);
+    // The crashed postmaster leaves postmaster.pid behind, and its processes end during the query.
+    crash = () => scenario.endProcesses();
+    assert.deepEqual(await scenario.server.stop(1000), unknown);
+    assert.deepEqual(scenario.commands, []);
+  });
+});
+
+test("counts a removed postmaster.pid as the end when the identity query fails while another process holds the pipe", async () => {
+  await withScenario({
+    confirmIdentity: () => Promise.resolve("connection refused"),
+  }, async scenario => {
+    await ready(scenario);
+    // The server ends on its own, and the pipe stays open.
+    await scenario.removePidFile();
+    assert.deepEqual(await scenario.server.stop(1000), unknown);
+    assert.deepEqual(scenario.commands, []);
+    assert.ok(scenario.pgCtl.stderr.destroyed,
+      "the wrapper's end of the pipe is closed, so Node can exit");
+    assert.ok(!scenario.server.processesEnded(), "the directory must be kept");
   });
 });
 
@@ -375,15 +485,15 @@ test("fails, and asks for the identity again, when neither pg_ctl stop sent its 
 
 test("counts a shutdown that ends just after its step as the stop's", async () => {
   await withScenario({
-    stop: (_mode, scenario) => {
+    stop: async (_mode, scenario) => {
       // The fast shutdown removes postmaster.pid before its step of 300 ms runs out, and its last process exits after
-      // the step, within the second wait that a removed postmaster.pid grants. Each comes 150 ms away from a
-      // deadline, which leaves room for a busy machine.
-      setTimeout(() => {
-        scenario.removePidFile().catch(() => {});
-      }, 150);
+      // the step, within the second wait that a removed postmaster.pid grants. The file is gone before pg_ctl
+      // returns: removed from a timer, it could still be in the middle of its removal when a stalled machine lets both
+      // timers fire together, and the step would read it. The end comes 150 ms after the step's deadline and at least
+      // 150 ms before the second one, an order that Node keeps for expired timers however late they fire.
+      await scenario.removePidFile();
       setTimeout(() => scenario.endProcesses(), 450);
-      return Promise.resolve(0);
+      return 0;
     },
   }, async scenario => {
     await ready(scenario);

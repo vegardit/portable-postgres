@@ -181,10 +181,26 @@ export interface ServerProcess {
   /**
    * A fast shutdown, then an immediate one when the fast one does not end the server within `stepTimeout`. Resolves
    * how the server exited, or `undefined` when it still runs. Both shutdowns end the server with exit code 0, so
-   * callers treat any other exit as a failure. Rejects, without stopping anything, when no stop signal went out: on
+   * callers treat any other exit as a failure, except an exit by SIGINT or SIGQUIT on Linux and macOS: the stop's own
+   * signal reached a postmaster that had not yet installed its handlers (`postmaster.c`), early in its start and
+   * before it started any other process. Rejects, without stopping anything, when no stop signal went out: on
    * Windows, when the server's identity cannot be confirmed or `pg_ctl stop` sends nothing.
+   * `final` comes from the cleanup of a failed start, which has no handle to try again with; it changes the stop on
+   * Windows only.
    */
-  readonly stop: (stepTimeout: number) => Promise<ServerExit | undefined>;
+  readonly stop: (stepTimeout: number, final?: FinalStop) => Promise<ServerExit | undefined>;
+}
+
+/**
+ * The stop of a failed start's cleanup, the last one the wrapper makes. On Windows, where it sends no stop signal, it
+ * gives the server up, so that Node can exit, and its error says how to end the server.
+ */
+export interface FinalStop {
+  /**
+   * Given for a server that has not been ready yet: on Windows the stop first waits that long, and at least one step,
+   * for it to become ready, because only a ready server can confirm its identity.
+   */
+  readonly startupTimeout?: number | undefined;
 }
 
 /** Starts `postgres -D <data> <invariants>` with the given environment. */

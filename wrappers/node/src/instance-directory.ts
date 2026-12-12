@@ -10,8 +10,9 @@
  * `server.log`. Only the handle whose token `owner.json` holds deletes it.
  */
 import { randomBytes } from "node:crypto";
-import { mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, realpath, rm, rmdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "./util.ts";
 import { restrictToCurrentUser } from "./windows.ts";
 
@@ -66,12 +67,24 @@ export async function createInstanceDirectory(parent: string): Promise<InstanceD
   }
 }
 
+/**
+ * Directories that `deleteInstanceDirectory` checked and emptied, down to `owner.json`. A delete whose last step failed
+ * after `owner.json` was gone can then still remove the directory, which nothing proves to be the handle's any more.
+ */
+const emptied = new WeakSet<InstanceDirectory>();
+
 /** Deletes the directory after checking that its `owner.json` holds this handle's token. */
 export async function deleteInstanceDirectory(directory: InstanceDirectory): Promise<void> {
+  const ownerFile = join(directory.path, "owner.json");
   let owner: unknown;
   try {
-    owner = JSON.parse(await readFile(join(directory.path, "owner.json"), "utf8"));
+    owner = JSON.parse(await readFile(ownerFile, "utf8"));
   } catch (error) {
+    if (emptied.has(directory) && (error as NodeJS.ErrnoException).code === "ENOENT") {
+      // Without recursion: whatever appeared in the directory since it was emptied is not known to be the handle's.
+      await removeEmptyDirectory(directory.path);
+      return;
+    }
     throw new Error(`${directory.path} has no readable owner.json; it is not deleted.`, {
       cause: error,
     });
@@ -85,7 +98,29 @@ export async function deleteInstanceDirectory(directory: InstanceDirectory): Pro
       await rm(join(directory.path, entry), { recursive: true, force: true, maxRetries: 3 });
     }
   }
-  await rm(directory.path, { recursive: true, force: true, maxRetries: 3 });
+  emptied.add(directory);
+  // With the retries of the entries above, which rm grants only with recursive: another program can hold the file a
+  // moment on Windows, and a failed start's cleanup tries only once.
+  await rm(ownerFile, { recursive: true, force: true, maxRetries: 3 });
+  await removeEmptyDirectory(directory.path);
+}
+
+/** Error codes that Windows reports while another program briefly holds a directory or a file being deleted in it. */
+const transientRemovalCodes: ReadonlySet<string> = new Set(["EBUSY", "ENOTEMPTY", "EPERM"]);
+
+/** Removes an empty directory, retrying as `rm` does with `maxRetries: 3`; a directory that is gone counts as removed. */
+async function removeEmptyDirectory(path: string): Promise<void> {
+  for (let attempt = 1;; attempt++) {
+    try {
+      await rmdir(path);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? "";
+      if (code === "ENOENT") return;
+      if (attempt > 3 || !transientRemovalCodes.has(code)) throw error;
+      await delay(100 * attempt);
+    }
+  }
 }
 
 /** Writes a new file that only the current user can read; fails if it exists. */

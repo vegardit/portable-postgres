@@ -41,7 +41,7 @@ import { openInstallation } from "../src/installation.ts";
 import { passwordFileLine } from "../src/configuration.ts";
 import type { StartOptions } from "../src/options.ts";
 import { readPostmasterStatus, ServerLog } from "../src/server.ts";
-import { hideInitdbPassword, startPostgres, withPostgres } from "../src/start.ts";
+import { hideInitdbPassword, startPostgres, startWithHooks, withPostgres } from "../src/start.ts";
 import { startWindowsServer } from "../src/windows-server.ts";
 import { ansiCodePage, unchangedInCodePage } from "../src/windows.ts";
 
@@ -115,6 +115,40 @@ async function waitForSession(instance: PostgresInstance, prefix: string): Promi
     assert.ok(Date.now() < deadline, `no session ran ${prefix} within 30 s`);
     await delay(50);
   }
+}
+
+/**
+ * An immediate shutdown of the server in the instance directory, which its handle did not ask for. Unlike SIGKILL, it
+ * removes the server's System V shared memory, which a killed server leaves behind in the kernel. On Windows,
+ * process.kill would write a crash dump for SIGQUIT, so pg_ctl sends it.
+ */
+async function shutDownImmediately(directory: string): Promise<void> {
+  if (windows) {
+    await pgCtl(directory, "stop", "-m", "immediate", "-w");
+    return;
+  }
+  const pidFile = await readFile(join(directory, "data", "postmaster.pid"), "utf8");
+  process.kill(Number(pidFile.split("\n")[0]), "SIGQUIT");
+}
+
+/** Waits until the server in the instance directory, which no handle controls, is ready, then stops it. */
+async function endStartedServer(directory: string): Promise<void> {
+  const deadline = Date.now() + 60_000;
+  while ((await readPostmasterStatus(join(directory, "data")))?.status !== "ready") {
+    assert.ok(Date.now() < deadline, "the server did not become ready within 60 s");
+    await delay(100);
+  }
+  await pgCtl(directory, "stop", "-m", "fast", "-w");
+}
+
+/** Runs the installation's `pg_ctl` on the data directory of an instance, as something other than its handle would. */
+async function pgCtl(directory: string, ...args: string[]): Promise<void> {
+  const { pg_ctl: program } = (await openInstallation(installation ?? "")).executables;
+  const result = await run(program, ["-D", join(directory, "data"), ...args], {
+    environment: childEnvironment(dirname(program), join(directory, "openssl.cnf")),
+    timeout: 30_000,
+  });
+  assert.equal(result.code, 0, result.output);
 }
 
 async function mode(path: string): Promise<number> {
@@ -424,36 +458,15 @@ describe("the lifecycle", { skip }, () => {
     const logged: string[] = [];
     const instance = await start({ onLog: line => logged.push(line) });
     try {
-      const pid = Number(
-        (await readFile(join(instance.directory, "data", "postmaster.pid"), "utf8")).split("\n")[0],
-      );
       // The server's lines reach onLog while it runs, without a stop() or another read that the wrapper triggers: on
       // Windows, the log is read every 200 ms.
       await query(instance, "DO $$ BEGIN RAISE LOG 'reaches onLog while the server runs'; END $$;");
       await delay(500);
       assert.ok(logged.some(line => line.endsWith("LOG:  reaches onLog while the server runs")),
         logged.join("\n"));
-      // An immediate shutdown that the handle did not ask for. Unlike SIGKILL, it removes the server's System V
-      // shared memory, which a killed server leaves behind in the kernel. On Windows, process.kill would write a crash
-      // dump for SIGQUIT, and the wrapper learns no exit status.
+      // On Windows the wrapper learns no exit status.
       const expected = windows ? { code: null, signal: null } : { code: 0, signal: null };
-      if (windows) {
-        const result = await run(instance.installation.executables.pg_ctl, [
-          "stop",
-          "-D",
-          join(instance.directory, "data"),
-          "-m",
-          "immediate",
-          "-w",
-        ], {
-          environment: childEnvironment(dirname(instance.installation.executables.pg_ctl),
-            join(instance.directory, "openssl.cnf")),
-          timeout: 30_000,
-        });
-        assert.equal(result.code, 0, result.output);
-      } else {
-        process.kill(pid, "SIGQUIT");
-      }
+      await shutDownImmediately(instance.directory);
       assert.deepEqual(await instance.exited, expected);
       assert.equal(instance.state, "exited");
       // The handle stops reading server.log once the server has ended, also without a stop(): a line that comes
@@ -503,6 +516,25 @@ describe("the lifecycle", { skip }, () => {
         );
         assert.deepEqual(await readdir(parent), [], phase);
       }
+      // No line of output marks the bootstrap phase, so a hook aborts at its beginning: the bootstrap client's psql,
+      // which would create the database, starts with the aborted signal and is ended at once.
+      const bootstrapAbort = new AbortController();
+      const bootstrapReason = new Error("aborted in phase bootstrap");
+      await assert.rejects(
+        startWithHooks({
+          installation,
+          directory: parent,
+          database: "other",
+          signal: bootstrapAbort.signal,
+        }, {
+          beforeBootstrap: () => {
+            bootstrapAbort.abort(bootstrapReason);
+            return Promise.resolve();
+          },
+        }),
+        (error: unknown) => error === bootstrapReason,
+      );
+      assert.deepEqual(await readdir(parent), [], "bootstrap");
       if (windows) {
         // Windows lets initdb finish after an abort, because killing it would not end the programs that it runs.
         // When initdb then runs out of time, the start keeps the directory and names it besides the abort reason.
@@ -524,6 +556,77 @@ describe("the lifecycle", { skip }, () => {
         const [kept] = await readdir(parent);
         assert.ok(kept !== undefined && error.message.includes(join(parent, kept)), error.message);
         await rm(join(parent, kept), { recursive: true, force: true, maxRetries: 100 });
+      }
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("tries another port when the first one is taken, with one password file and one log", async () => {
+    // The start draws its first port itself, so the test chooses it through a hook, to make it collide.
+    const occupied = createServer();
+    await new Promise<void>(resolve => occupied.listen(0, "127.0.0.1", resolve));
+    const port = (occupied.address() as { port: number }).port;
+    let instance: PostgresInstance | undefined;
+    try {
+      instance = await startWithHooks({ installation }, { firstPort: port });
+      assert.notEqual(instance.port, port);
+      assert.equal(await readFile(join(instance.directory, "pgpass"), "utf8"),
+        passwordFileLine(instance.host, instance.port, instance.user, instance.password));
+      const log = await readFile(join(instance.directory, "server.log"), "utf8");
+      assert.match(log, new RegExp(`Is another postmaster already running on port ${port}\\?`));
+      assert.match(log, /ready to accept connections/);
+      assert.equal(await query(instance, "SELECT 1;"), "1");
+      await instance.stop();
+    } finally {
+      occupied.close();
+      await stopLeftover(instance);
+    }
+  });
+
+  test("keeps the directory of a server that ends on its own during the start, also after an abort", async () => {
+    const parent = await parentDirectory();
+    try {
+      // With keepDirectory too, so that only the end on its own can be why the error names the directory.
+      for (const [abort, keepDirectory] of [[false, false], [true, false], [true, true]]) {
+        const controller = new AbortController();
+        const reason = new Error("aborted after the server ended");
+        const error = await startWithHooks(
+          {
+            installation,
+            directory: parent,
+            database: "other",
+            signal: controller.signal,
+            keepDirectory,
+          },
+          {
+            // Between the identity check and the database's creation, which then fails. The hook waits for the end, so
+            // that the cleanup finds a server that has ended instead of racing its stop against the shutdown: a
+            // shutdown that ends with exit code 0 while the cleanup's stop runs counts as the stop's.
+            beforeBootstrap: async ({ directory, serverExit }) => {
+              await shutDownImmediately(directory);
+              await serverExit;
+              if (abort) controller.abort(reason);
+            },
+          },
+        ).then(() => assert.fail("the start succeeded"), (rejection: unknown) => rejection);
+        const kept = (await readdir(parent)).map(entry => join(parent, entry));
+        assert.equal(kept.length, 1, kept.join(", "));
+        const [directory = ""] = kept;
+        assert.ok((await stat(join(directory, "data"))).isDirectory());
+        if (abort) {
+          // The abort's reason comes first; the second error names the directory.
+          assert.ok(error instanceof AggregateError, inspect(error));
+          assert.equal(error.errors[0], reason);
+          assert.ok(String(error.errors[1]).includes(
+            `ended on its own during the start; its directory is kept: ${directory}`,
+          ), inspect(error));
+        } else {
+          assert.ok(error instanceof StartError, inspect(error));
+          assert.equal(error.phase, "bootstrap");
+          assert.equal(error.directory, directory);
+        }
+        await rm(directory, { recursive: true, force: true, maxRetries: 10 });
       }
     } finally {
       await rm(parent, { recursive: true, force: true });
@@ -808,16 +911,7 @@ describe("the lifecycle", { skip }, () => {
       });
       await waitForSession(instance, "SELECT pg_sleep");
       const data = join(instance.directory, "data");
-      const pgCtl = instance.installation.executables.pg_ctl;
-      const controlEnvironment = {
-        PATH: dirname(pgCtl),
-        SYSTEMROOT: process.env["SYSTEMROOT"] ?? "C:\\Windows",
-      };
-      const smart = await run(pgCtl, ["stop", "-D", data, "-m", "smart", "--no-wait"], {
-        environment: controlEnvironment,
-        timeout: 30_000,
-      });
-      assert.equal(smart.code, 0, smart.output);
+      await pgCtl(instance.directory, "stop", "-m", "smart", "--no-wait");
       const deadline = Date.now() + 30_000;
       while ((await readPostmasterStatus(data))?.status !== "stopping") {
         assert.ok(Date.now() < deadline, "the server did not begin its smart shutdown within 30 s");
@@ -831,11 +925,7 @@ describe("the lifecycle", { skip }, () => {
       });
       assert.equal(instance.state, "ready");
       // The test ends the shutdown itself; stop() then reports that the server ended on its own.
-      const fast = await run(pgCtl, ["stop", "-D", data, "-m", "fast"], {
-        environment: controlEnvironment,
-        timeout: 30_000,
-      });
-      assert.equal(fast.code, 0, fast.output);
+      await pgCtl(instance.directory, "stop", "-m", "fast");
       // Read through a function: the assertion above narrows the property, which the server's end changes.
       const state = (): string => instance.state;
       while (state() !== "exited") {
@@ -850,6 +940,92 @@ describe("the lifecycle", { skip }, () => {
       }
     }
   });
+
+  test("on Windows, reports the end only after a backend that outlives its killed postmaster", {
+    skip: !windows && "Windows only",
+  }, async () => {
+    const instance = await start();
+    // Read by the backend's loop through a path relative to the data directory. No new connection could tell the
+    // backend to stop once the postmaster is gone, but a file can.
+    const barrier = join(instance.directory, "data", "barrier");
+    let busy: Promise<string> | undefined;
+    try {
+      // A loop without waits: the backend notices the postmaster's death only when it next waits, after the loop. The
+      // loop runs until the test creates the barrier file, and at most two minutes should the test fail first.
+      busy = query(instance,
+        "DO $$ BEGIN WHILE pg_stat_file('barrier', true) IS NULL "
+          + "AND clock_timestamp() < statement_timestamp() + interval '120 seconds' LOOP END LOOP; END $$;");
+      // Handled now, and awaited below: a failure before then must not count as an unhandled rejection.
+      void busy.catch(() => {});
+      await waitForSession(instance, "DO $$");
+      const pid = (await readPostmasterStatus(join(instance.directory, "data")))?.pid;
+      assert.ok(pid !== undefined);
+      let ended = false;
+      void instance.exited.then(() => (ended = true));
+      process.kill(pid);
+      // Time for the postmaster's other processes, which notice its death at once, to end: the backend still loops, so
+      // an end reported before the barrier is a wrong one.
+      await delay(3000);
+      assert.ok(!ended, "the end was reported while a backend still ran");
+      await writeFile(barrier, "");
+      await busy;
+      assert.deepEqual(await instance.exited, { code: null, signal: null });
+      assert.equal(instance.state, "exited");
+    } finally {
+      // The loop must not outlive a failed test.
+      await writeFile(barrier, "").catch(() => {});
+      await busy?.catch(() => {});
+      if (await stopLeftover(instance)) {
+        await rm(instance.directory, { recursive: true, force: true, maxRetries: 10 });
+      }
+    }
+  });
+
+  test(
+    "on Windows, leaves running and names a server that the failed start's cleanup never sees ready",
+    {
+      skip: !windows && "Windows only",
+    },
+    async () => {
+      const parent = await parentDirectory();
+      /** The directory of the server that the failed start left running, until the test has ended it. */
+      let running: string | undefined;
+      try {
+        // Neither the start nor its cleanup waits long enough for a server that needs about a second.
+        const error = await start({ directory: parent, timeouts: { startup: 1, stop: 1 } })
+          .then(() => assert.fail("the start succeeded"), (rejection: unknown) => rejection);
+        const [kept] = await readdir(parent);
+        if (kept !== undefined) running = join(parent, kept);
+        assert.ok(running !== undefined);
+        assert.ok(error instanceof AggregateError, inspect(error));
+        assert.ok(error.errors[0] instanceof StartError, inspect(error));
+        // Usually the server is not ready yet. On a machine that stalls for a second, the cleanup can find it ready and
+        // then fail to confirm its identity within the step of 1 ms; that release is the same. The fakes of the Windows
+        // server control check each reason on its own.
+        assert.match(error.message,
+          /(not ready within 1 ms, so the wrapper could not confirm its identity|could not confirm that the server on its port is its own)/);
+        assert.match(error.message, /\. The wrapper no longer waits for its end\. It may still /);
+        assert.ok(
+          error.message.includes(
+            `stop -D "${join(running, "data")}" -m fast ends it. Its directory is kept: ${running}`,
+          ),
+          error.message,
+        );
+        // The server comes up all the same, and the test ends it as the message says.
+        await endStartedServer(running);
+        running = undefined;
+      } finally {
+        // Deleting the files of a running server fails on Windows, or breaks the server, so a test that failed first
+        // ends it, and keeps the directory when that fails too.
+        if (running !== undefined) {
+          await endStartedServer(running).then(() => (running = undefined), () => {});
+        }
+        if (running === undefined) {
+          await rm(parent, { recursive: true, force: true, maxRetries: 10 });
+        }
+      }
+    },
+  );
 
   test("on Windows, passes pg_ctl's own errors to the log", {
     skip: !windows && "Windows only",

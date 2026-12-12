@@ -62,9 +62,10 @@ export interface StartOptions {
   readonly timeouts?: StartTimeouts | undefined;
   /**
    * Aborting during the start stops what was started, deletes the instance directory unless `keepDirectory` is set,
-   * and rejects with `signal.reason`. If the cleanup fails, for example because the server does not stop, it rejects
-   * with an `AggregateError` of the reason and the cleanup error, which names the directory or a path in it. An abort
-   * that comes after a step has already failed does not replace that failure.
+   * and rejects with `signal.reason`. If the cleanup fails, for example because the server does not stop, or keeps the
+   * directory of a server that ended on its own, it rejects with an `AggregateError` of the reason and an error that
+   * names the directory or a path in it. An abort that comes after a step has already failed does not replace that
+   * failure.
    */
   readonly signal?: AbortSignal | undefined;
   /**
@@ -93,7 +94,12 @@ export interface LocaleOptions {
 export interface StartTimeouts {
   /** initdb. Default 60000. */
   readonly initdb?: number | undefined;
-  /** Starting the server until it answers, for every port it tries together. Default 30000. */
+  /**
+   * Starting the server until it answers, for every port it tries together. Default 30000. On Windows the cleanup of a
+   * failed start waits as long again, and at least one stop step, for a server that is not ready yet: only a ready
+   * server can confirm its identity, which the stop needs. A server that is not ready then, or whose identity the
+   * cleanup cannot confirm, is left running, and the error names it.
+   */
   readonly startup?: number | undefined;
   /** Each SQL statement that the wrapper runs, such as creating the database. Default 10000. */
   readonly bootstrap?: number | undefined;

@@ -7,7 +7,9 @@
 
 /**
  * `startPostgres` and `withPostgres`: the start sequence of a disposable instance.
- * Every step has a deadline; a failure or an abort stops and deletes what was started before the promise rejects.
+ * Every step has a deadline; a failure or an abort stops what was started before the promise rejects, and deletes the
+ * instance directory unless it is kept: for `keepDirectory`, for diagnosis of a server that ended on its own, or
+ * because processes that the wrapper could not end may still use it.
  */
 import { randomInt } from "node:crypto";
 import { appendFile, rm, writeFile } from "node:fs/promises";
@@ -55,8 +57,29 @@ const pollInterval = 50;
 /** How many ports the start tries when the caller chose none. */
 const portAttempts = 4;
 
+/**
+ * Changes to the start sequence that only the wrapper's tests use, to bring about rare conditions at a chosen moment.
+ * `startPostgres` runs without them, and the package does not export them.
+ */
+export interface StartHooks {
+  /** The port of the first attempt when the caller chose none, instead of a random one. */
+  readonly firstPort?: number | undefined;
+  /** Runs when the server is ready and its identity confirmed, before the bootstrap phase; the start waits for it. */
+  readonly beforeBootstrap?:
+    | ((context: { directory: string; serverExit: Promise<ServerExit> }) => Promise<void>)
+    | undefined;
+}
+
 /** Starts one disposable instance and resolves once it answers an authenticated query. */
-export async function startPostgres(options?: StartOptions): Promise<PostgresInstance> {
+export function startPostgres(options?: StartOptions): Promise<PostgresInstance> {
+  return startWithHooks(options, {});
+}
+
+/** `startPostgres` with test hooks. */
+export async function startWithHooks(
+  options: StartOptions | undefined,
+  hooks: StartHooks,
+): Promise<PostgresInstance> {
   const config = startConfig(options);
   config.signal?.throwIfAborted();
   // An Installation object proves nothing about the directory now; the start checks it again from its root. An
@@ -66,7 +89,7 @@ export async function startPostgres(options?: StartOptions): Promise<PostgresIns
     throw error;
   });
   config.signal?.throwIfAborted();
-  if (windows) return new StartSequence(config, installation).run();
+  if (windows) return new StartSequence(config, installation, hooks).run();
   if (process.getuid?.() === 0) {
     throw new StartError(
       "PostgreSQL refuses to run as root. Start it as an unprivileged user.",
@@ -83,7 +106,7 @@ export async function startPostgres(options?: StartOptions): Promise<PostgresIns
       { phase: "preflight" },
     );
   }
-  return new StartSequence(config, installation).run();
+  return new StartSequence(config, installation, hooks).run();
 }
 
 /** Starts an instance, runs `use`, always stops the instance, and returns `use`'s result. */
@@ -150,13 +173,17 @@ class StartSequence {
   #directory: InstanceDirectory | undefined;
   #log: ServerLog | undefined;
   #server: ServerProcess | undefined;
+  /** `postmaster.pid` of the current server has reported "ready". */
+  #serverReady = false;
   #port = 0;
   /** Set when processes that the wrapper cannot end may still use the directory. */
   #preserve = false;
+  readonly #hooks: StartHooks;
 
-  constructor(config: StartConfig, installation: Installation) {
+  constructor(config: StartConfig, installation: Installation, hooks: StartHooks) {
     this.#config = config;
     this.#installation = installation;
+    this.#hooks = hooks;
   }
 
   async run(): Promise<PostgresInstance> {
@@ -198,6 +225,7 @@ class StartSequence {
     await this.#log.refresh();
 
     this.#phase = "bootstrap";
+    await this.#hooks.beforeBootstrap?.({ directory: directory.path, serverExit: server.exit });
     if (config.database !== "postgres") {
       try {
         await runSql(client, `CREATE DATABASE ${quoteIdentifier(config.database)};\n`,
@@ -324,7 +352,9 @@ class StartSequence {
     const deadline = Date.now() + config.timeouts.startup;
     for (let attempt = 1;; attempt++) {
       this.#phase = "start";
-      this.#port = config.port ?? randomInt(16_384, 49_152);
+      this.#port = config.port
+        ?? (attempt === 1 ? this.#hooks.firstPort : undefined)
+        ?? randomInt(16_384, 49_152);
       // Written for each port, before the server can accept the first connection.
       await writeFile(directory.passwordFile,
         passwordFileLine(config.host, this.#port, config.user, config.password), { mode: 0o600 });
@@ -356,6 +386,7 @@ class StartSequence {
           log,
         );
       this.#server = server;
+      this.#serverReady = false;
       const outcome = await this.#waitUntilReady(directory, server, client, deadline);
       if (outcome === "ready") return { client, server };
       if (config.port !== undefined || attempt === portAttempts) {
@@ -404,6 +435,7 @@ class StartSequence {
       const status = await readPostmasterStatus(directory.data);
       if (status !== undefined && server.ownsPid(status.pid) && status.status === "ready") {
         this.#phase = "ready";
+        this.#serverReady = true;
         const problem = await this.#identityProblem(client, directory,
           Math.min(remaining, config.timeouts.bootstrap), config.signal);
         this.#checkAbort();
@@ -466,8 +498,9 @@ class StartSequence {
   }
 
   /**
-   * Stops the server and deletes the directory, then returns the error to reject with: the abort reason, or a
-   * `StartError` for the failed phase. A failed cleanup turns it into an `AggregateError` with the original first.
+   * Stops the server and deletes the directory unless it is kept, then returns the error to reject with: the abort
+   * reason, or a `StartError` for the failed phase. A failed cleanup, or one that keeps the directory of a server that
+   * ended on its own after an abort, turns it into an `AggregateError` with the original first.
    */
   async #fail(error: unknown): Promise<unknown> {
     const config = this.#config;
@@ -477,37 +510,54 @@ class StartSequence {
     let cleanupError: unknown;
     try {
       const server = this.#server;
-      if (server !== undefined && !server.exited()) {
-        let exit: ServerExit | undefined;
-        try {
-          exit = await server.stop(config.timeouts.stop);
-        } catch (problem) {
-          // Nothing was sent, and the server may write to its log until it ends.
-          if (this.#log !== undefined) void closeLogOnExit(server, this.#log);
-          throw new Error(
-            `${describeError(problem)} Its directory is kept: ${
-              this.#directory?.path ?? "unknown"
-            }`,
-            { cause: problem },
-          );
+      /** The server ended otherwise than through this cleanup's stop. */
+      let endedOnItsOwn = false;
+      if (server !== undefined) {
+        let stoppedHere = false;
+        if (!server.exited()) {
+          let exit: ServerExit | undefined;
+          try {
+            // A server that has not been ready yet may still come up: on Windows the stop waits for that as long as the
+            // start would have, because it can confirm the identity only of a ready server.
+            exit = await server.stop(config.timeouts.stop, {
+              startupTimeout: this.#serverReady ? undefined : config.timeouts.startup,
+            });
+          } catch (problem) {
+            // Nothing was sent, and the server may write to its log until it ends.
+            if (this.#log !== undefined) void closeLogOnExit(server, this.#log);
+            throw new Error(
+              `${describeError(problem)} Its directory is kept: ${
+                this.#directory?.path ?? "unknown"
+              }`,
+              { cause: problem },
+            );
+          }
+          if (exit === undefined) {
+            if (this.#log !== undefined) void closeLogOnExit(server, this.#log);
+            // An aborted start rejects with the abort reason, so this message is where the caller finds the directory.
+            throw new Error(
+              `The server did not stop within two steps of ${config.timeouts.stop} ms; `
+                + `its directory is kept: ${this.#directory?.path ?? "unknown"}`,
+            );
+          }
+          if (!server.processesEnded()) {
+            await this.#log?.close();
+            throw new Error(
+              "The server stopped, but another process kept its output pipe open and may still use its directory, "
+                + `which is kept: ${this.#directory?.path ?? "unknown"}`,
+            );
+          }
+          // Both shutdowns end the server with exit code 0, and an exit by the stop's own signal ended a postmaster
+          // before it had started anything (see ServerProcess.stop). A shutdown that something else started and that
+          // ends with exit code 0 while this stop runs counts as the stop's too: the postmaster reaped its children
+          // first, so nothing uses the directory any more.
+          stoppedHere = exit.code === 0 || exit.signal === "SIGINT" || exit.signal === "SIGQUIT";
         }
-        if (exit === undefined) {
-          keep = true;
-          if (this.#log !== undefined) void closeLogOnExit(server, this.#log);
-          // An aborted start rejects with the abort reason, so this message is where the caller finds the directory.
-          throw new Error(
-            `The server did not stop within two steps of ${config.timeouts.stop} ms; `
-              + `its directory is kept: ${this.#directory?.path ?? "unknown"}`,
-          );
-        }
-        if (!server.processesEnded()) {
-          keep = true;
-          await this.#log?.close();
-          throw new Error(
-            "The server stopped, but another process kept its output pipe open and may still use its directory, "
-              + `which is kept: ${this.#directory?.path ?? "unknown"}`,
-          );
-        }
+        // Decided after the stop, whose end can also be one of these: a taken port, which the start retries or
+        // reports, and a server program that could not be started leave nothing worth keeping. Any other end on its
+        // own keeps the directory for diagnosis, as the handle keeps it after the start, and because processes of a
+        // postmaster that crashed may still use it.
+        endedOnItsOwn = !stoppedHere && !server.portTaken() && server.spawnError() === undefined;
       }
       await this.#log?.close();
       // An aborted start rejects with the abort reason, so an error that names the kept directory goes with it: the
@@ -518,6 +568,15 @@ class StartSequence {
           { cause: error },
         );
       }
+      if (aborted && endedOnItsOwn) {
+        throw new Error(
+          `The server ended on its own during the start; its directory is kept: ${
+            this.#directory?.path ?? "unknown"
+          }`,
+          { cause: failure ?? error },
+        );
+      }
+      if (endedOnItsOwn) keep = true;
       if (this.#directory !== undefined && !keep) await deleteInstanceDirectory(this.#directory);
     } catch (problem) {
       keep = true;

@@ -18,7 +18,7 @@
  * the open pipe keeps Node alive, as the server's child process does on Linux and macOS. A process that inherited the
  * pipe without belonging to the server, such as one that another thread of this process started at the same moment
  * as `pg_ctl`, keeps it open too: after a shutdown that something else started, the end is then reported, and Node
- * released, only when that process ends. A stop of the wrapper's own does not wait for it (see `stop`).
+ * released, only when that process ends, or when a `stop()` finds `postmaster.pid` removed (see `stop`).
  *
  * The rules that this control keeps:
  * - Exit code 0 only when the wrapper's own `pg_ctl stop` sent its signal, every process has ended, and the server
@@ -29,7 +29,11 @@
  * - Every process has ended (`processesEnded`) only once the pipe has closed, so the start's cleanup does not delete
  *   a directory that another process may still use. A failed read also closes the wrapper's end, but ends nothing:
  *   the end is then the stop's to decide, by `postmaster.pid`.
- * - No stop signal without a confirmed identity. A refused stop sends nothing, and a later one tries again.
+ * - No stop signal without a confirmed identity. A refused stop sends nothing, and a later one tries again, unless the
+ *   query failed because the server had ended: then the stop returns that end.
+ * - A server that a failed start's cleanup sends no stop signal, because it never sees it ready or cannot confirm its
+ *   identity, is left running and released: the wrapper no longer waits for its end, which the error that names its
+ *   process ID leaves to the caller.
  * - `stop()` fails only while no stop signal has gone out. After one, the server is shutting down because of the
  *   wrapper, and the handle must not report that end as one that came on its own: a later `stop()` neither asks for
  *   the identity again nor fails because a further `pg_ctl stop` cannot be started, but waits for the end. After the
@@ -41,6 +45,7 @@ import type { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { run, type RunResult } from "./child.ts";
 import {
+  type FinalStop,
   readPostmasterFile,
   readPostmasterStatus,
   reportsTakenPort,
@@ -49,6 +54,7 @@ import {
   type ServerProcess,
   waitForExit,
 } from "./server.ts";
+import { describeError } from "./util.ts";
 
 /** The running `pg_ctl start`, as the server control sees it. */
 export interface PgCtlStart {
@@ -95,6 +101,12 @@ const startPollInterval = 50;
  * step would end it before it sends its signal.
  */
 const commandTimeout = 10_000;
+
+/**
+ * How long a stop whose identity query failed waits for the pipe's close: a server that has just ended fails the query
+ * too, and its last processes exit moments later.
+ */
+const endGrace = 1000;
 
 /**
  * How the postmaster announces that it exits with code 1 after a crash during a shutdown (`postmaster.c`). The wrapper
@@ -213,18 +225,51 @@ export function startWindowsServer(options: {
   const postmasterEnded = async (): Promise<boolean> =>
     await readPostmasterFile(dataDirectory) === "missing";
 
-  const stop = async (stepTimeout: number): Promise<ServerExit | undefined> => {
+  /**
+   * Gives up on a server that the wrapper cannot stop: nothing counts as ended, but the wrapper closes its end of the
+   * pipe, so that Node can exit, and stops following the log, which no reported end will close. `pg_ctl` itself has
+   * exited or exits in a moment: with -W it only launches the server, so only the pipe can keep Node alive.
+   */
+  const release = (): void => {
+    released = true;
+    errors?.destroy();
+    void log.close();
+  };
+
+  /** Ends with an unknown exit status a server whose end no pipe reports, and releases it. */
+  const releaseEnded = async (): Promise<ServerExit> => {
+    released = true;
+    await end(null);
+    errors?.destroy();
+    return exit;
+  };
+
+  /** The stop as `ServerProcess.stop` describes it; `stop` adds what the last one of a failed start needs. */
+  const stopOnce = async (
+    stepTimeout: number,
+    startupTimeout: number | undefined,
+  ): Promise<ServerExit | undefined> => {
     if (decided()) return exit;
-    // A start that is still running, ran out of time or was aborted may still bring the server up; it gets until
-    // the first step's deadline. A server that is not ready by then, or that shuts down because something else
-    // stopped it, gets the identity check anyway, which then names why the wrapper sends nothing.
-    const deadline = Date.now() + stepTimeout;
-    for (;;) {
-      if (decided()) return exit;
-      const status = (await readPostmasterStatus(dataDirectory))?.status;
-      if (status === "ready" || status === "stopping" || Date.now() >= deadline) break;
-      // A referenced timer: Node must not exit while the caller awaits the stop.
-      await delay(startPollInterval);
+    if (startupTimeout !== undefined) {
+      // A start that is still running, ran out of time or was aborted may still bring the server up, and only a ready
+      // server can confirm its identity. A server that shuts down because something else stopped it gets the identity
+      // check anyway, which then names why the wrapper sends nothing.
+      const wait = Math.max(startupTimeout, stepTimeout);
+      const deadline = Date.now() + wait;
+      for (;;) {
+        if (decided()) return exit;
+        const status = (await readPostmasterStatus(dataDirectory))?.status;
+        if (status === "ready" || status === "stopping") break;
+        if (Date.now() >= deadline) {
+          if (await ownShutdown) break;
+          throw new Error(
+            `The server was not ready within ${wait} ms, so the wrapper could not confirm its identity and sent it `
+              + "no stop signal.",
+          );
+        }
+        // A referenced timer: Node must not exit while the caller awaits the stop.
+        await delay(startPollInterval);
+      }
     }
     // Confirmed until the first signal goes out, and no longer after it: a server that is shutting down accepts no
     // connections, so neither the immediate step nor a later stop() during the shutdown that the first one sent could
@@ -234,6 +279,17 @@ export function startWindowsServer(options: {
     if (!await ownShutdown) {
       const problem = await options.confirmIdentity(stepTimeout);
       if (problem !== undefined) {
+        // A server that has just ended fails the query too, for example one that crashed during the start's cleanup.
+        // Its end is the stop's result: the pipe reports it moments later.
+        const late = await waitForExit(server, endGrace);
+        if (late !== undefined) return late;
+        // A pipe that has closed is the end even when its report takes longer than the grace, for example while it
+        // reads the log, and even when a crash left postmaster.pid behind.
+        if (server.processesEnded()) return exit;
+        // The server had written postmaster.pid, which it removes only when it has ended, while a process outside it
+        // still holds the pipe (see above): that end is the stop's result, with an unknown exit status. The pipe may
+        // also have closed just now, while its handler still reads postmaster.pid: that end is the real one.
+        if (await postmasterEnded()) return server.processesEnded() ? exit : releaseEnded();
         throw new Error(
           "The wrapper sent the server no stop signal, because it could not confirm that the server on its port is "
             + `its own: ${problem}`,
@@ -278,10 +334,7 @@ export function startWindowsServer(options: {
         // The pipe is still open: a process that the server started, or one that another thread of this process
         // started at the same moment as pg_ctl, inherited it. Whether such a process uses the directory is unknown,
         // so the end is too, and the wrapper closes its end of the pipe so that Node can exit.
-        released = true;
-        await end(null);
-        errors?.destroy();
-        return exit;
+        return releaseEnded();
       }
     }
     // Both steps waited, even when pg_ctl had sent nothing: the server may have ended on its own meanwhile, and that
@@ -292,6 +345,34 @@ export function startWindowsServer(options: {
       throw new Error(`The wrapper sent the server no stop signal: ${failure}`);
     }
     return undefined;
+  };
+
+  const stop = async (
+    stepTimeout: number,
+    final?: FinalStop,
+  ): Promise<ServerExit | undefined> => {
+    if (final === undefined) return stopOnce(stepTimeout, undefined);
+    try {
+      return await stopOnce(stepTimeout, final.startupTimeout);
+    } catch (error) {
+      // No stop signal went out, and no later stop will try again: the server's pipe would keep Node alive for as long
+      // as the server runs, which nothing ends. An end that came meanwhile, for example while the stop read
+      // postmaster.pid for the last time, is the stop's result instead.
+      if (decided() || server.processesEnded()) return exit;
+      const file = await readPostmasterFile(dataDirectory);
+      if (decided() || server.processesEnded()) return exit;
+      const pid = file === "missing" ? undefined : file.pid;
+      release();
+      const reason = describeError(error);
+      throw new Error(
+        `${reason}${
+          /[.!?]$/.test(reason) ? "" : "."
+        } The wrapper no longer waits for its end. It may still ${
+          pid === undefined ? "start" : `run as process ${pid}`
+        }; "${options.pgCtl}" stop -D "${dataDirectory}" -m fast ends it.`,
+        { cause: error },
+      );
+    }
   };
 
   const server: ServerProcess = {

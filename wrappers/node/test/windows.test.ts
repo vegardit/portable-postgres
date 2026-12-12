@@ -6,14 +6,13 @@
  */
 
 /**
- * The path rules for Windows, which need no Windows host: the ANSI code page and cmd.exe's %. Also, on Windows only,
- * the access list of the instance directory and the cmd.exe that PostgreSQL's programs run.
+ * The Windows rules, on Windows only: the ANSI code page and cmd.exe's % in paths, the access list of the instance
+ * directory, and the cmd.exe that PostgreSQL's programs run.
  */
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 import { childEnvironment, run } from "../src/child.ts";
 import {
   fromAnsiBytes,
@@ -24,8 +23,7 @@ import {
   unchangedInCodePage,
   windowsPathProblem,
 } from "../src/windows.ts";
-
-const windows = process.platform === "win32";
+import { test } from "./windows-only.ts";
 
 test("reads the ANSI code page from the registry's answer", () => {
   const answer = "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage\r\n"
@@ -112,9 +110,6 @@ test("accepts only a protected access list with nothing but the user's grant, by
 
 test(
   "gives PostgreSQL's programs the system's cmd.exe, also when the caller's environment names none",
-  {
-    skip: !windows && "Windows only",
-  },
   () => {
     const comspec = process.env["COMSPEC"];
     delete process.env["COMSPEC"];
@@ -179,9 +174,6 @@ async function addAccessEntries(directory: string, entries: string): Promise<str
 
 test(
   "leaves only the current user's entry in the access list, also when the new directory gets others or a deny",
-  {
-    skip: !windows && "Windows only",
-  },
   async () => {
     const sid = /"(S-1-[\d-]+)"/.exec(await system("whoami.exe", ["/user", "/fo", "csv", "/nh"]))
       ?.[1];
@@ -235,9 +227,6 @@ test(
 
 test(
   "refuses a directory that already holds an entry, whose own access list the restriction cannot vouch for",
-  {
-    skip: !windows && "Windows only",
-  },
   async () => {
     const parent = await mkdtemp(join(tmpdir(), "portable-postgres-acl-"));
     try {
