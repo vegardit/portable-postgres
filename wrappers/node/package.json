@@ -25,7 +25,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "check": "pnpm typecheck && pnpm build && pnpm test",
-    "test": "node --test \"test/**/*.test.ts\"",
+    "test": "node --test --test-force-exit \"test/**/*.test.ts\"",
     "typecheck": "tsc -p tsconfig.json"
   },
   "devDependencies": {

@@ -44,9 +44,12 @@ export function childEnvironment(
     if (value !== undefined && value !== "") environment[name] = value;
   };
   if (windows) {
-    for (const name of ["SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "TZ"]) copy(name);
+    for (const name of ["SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TZ"]) copy(name);
     const systemRoot = environment["SYSTEMROOT"] ?? "C:\\Windows";
     environment["PATH"] = [binDirectory, join(systemRoot, "System32"), systemRoot].join(delimiter);
+    // pg_ctl and initdb run their commands through COMSPEC. Without it, pg_ctl runs "CMD", which Windows also looks
+    // for in the current directory, so a cmd.exe placed there would run instead. Their commands need cmd.exe anyway.
+    environment["COMSPEC"] = join(systemRoot, "System32", "cmd.exe");
   } else {
     for (const name of ["TMPDIR", "TZ"]) copy(name);
     environment["PATH"] = [binDirectory, "/usr/bin", "/bin"].join(delimiter);
@@ -84,8 +87,11 @@ export interface RunResult {
   readonly aborted: boolean;
 }
 
-/** Runs a program to its end. Rejects only when it cannot be started. */
-export function run(
+/**
+ * Runs a program to its end. Rejects only when it cannot be started. `async`, because spawn throws at once for some
+ * failures, which callers that are not async themselves, such as `pg_ctl`'s runner on Windows, must get as rejections.
+ */
+export async function run(
   program: string,
   args: readonly string[],
   options: RunOptions,

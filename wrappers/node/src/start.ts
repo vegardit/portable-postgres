@@ -6,7 +6,7 @@
  */
 
 /**
- * `startPostgres` and `withPostgres`: the start sequence of a disposable instance on Linux and macOS.
+ * `startPostgres` and `withPostgres`: the start sequence of a disposable instance.
  * Every step has a deadline; a failure or an abort stops and deletes what was started before the promise rejects.
  */
 import { randomInt } from "node:crypto";
@@ -38,12 +38,16 @@ import { type StartConfig, startConfig, type StartOptions } from "./options.ts";
 import {
   closeLogOnExit,
   readPostmasterStatus,
+  type ServerExit,
   ServerLog,
   type ServerProcess,
   spawnServer,
-  stopServerProcess,
 } from "./server.ts";
 import { cutMarker, describeError } from "./util.ts";
+import { startWindowsServer } from "./windows-server.ts";
+import { ansiCodePage, fromAnsiBytes, sameWindowsPath, windowsPathProblem } from "./windows.ts";
+
+const windows = process.platform === "win32";
 
 /** How often the start looks at `postmaster.pid` while the server comes up. */
 const pollInterval = 50;
@@ -62,11 +66,7 @@ export async function startPostgres(options?: StartOptions): Promise<PostgresIns
     throw error;
   });
   config.signal?.throwIfAborted();
-  if (installation.target === "windows-x64") {
-    throw new StartError("This version of the wrapper cannot start PostgreSQL on Windows yet.", {
-      phase: "preflight",
-    });
-  }
+  if (windows) return new StartSequence(config, installation).run();
   if (process.getuid?.() === 0) {
     throw new StartError(
       "PostgreSQL refuses to run as root. Start it as an unprivileged user.",
@@ -151,6 +151,8 @@ class StartSequence {
   #log: ServerLog | undefined;
   #server: ServerProcess | undefined;
   #port = 0;
+  /** Set when processes that the wrapper cannot end may still use the directory. */
+  #preserve = false;
 
   constructor(config: StartConfig, installation: Installation) {
     this.#config = config;
@@ -169,6 +171,7 @@ class StartSequence {
     const config = this.#config;
     const directory = await createInstanceDirectory(config.directory);
     this.#directory = directory;
+    if (windows) await this.#checkWindowsPaths(directory);
     this.#environment = childEnvironment(
       dirname(this.#installation.executables.postgres),
       directory.opensslConfiguration,
@@ -188,8 +191,11 @@ class StartSequence {
     await appendFile(join(directory.data, "postgresql.conf"), includeLine);
     this.#log = new ServerLog(directory.serverLog, config.onLog === undefined
       ? undefined
-      : line => config.onLog?.(line, "server"));
+      : line => config.onLog?.(line, "server"), { follow: windows });
     const { client, server } = await this.#startServer(directory, this.#log);
+    // On Windows the server writes its log itself, which the wrapper reads at intervals: the caller sees the lines
+    // up to the start before the promise resolves, as it does on Linux and macOS.
+    await this.#log.refresh();
 
     this.#phase = "bootstrap";
     if (config.database !== "postgres") {
@@ -221,6 +227,23 @@ class StartSequence {
     });
   }
 
+  /**
+   * Refuses paths that would reach PostgreSQL changed: `pg_ctl` passes the installation root and the instance
+   * directory through `cmd.exe`, and the programs open them in the ANSI code page.
+   */
+  async #checkWindowsPaths(directory: InstanceDirectory): Promise<void> {
+    const codePage = await ansiCodePage();
+    for (const [label, path] of [
+      ["installation", this.#installation.root],
+      ["instance directory", directory.path],
+    ] as const) {
+      const problem = windowsPathProblem(path, codePage);
+      if (problem !== undefined) {
+        throw new StepError(`The ${label} path ${path} ${problem}. Use another directory.`);
+      }
+    }
+  }
+
   async #initdb(directory: InstanceDirectory): Promise<void> {
     const config = this.#config;
     const { locale } = config;
@@ -243,15 +266,35 @@ class StartSequence {
     ];
     let result;
     try {
+      // An abort that came while the password file was written: on Windows it would wait for all of initdb.
+      this.#checkAbort();
       result = await run(this.#installation.executables.initdb, args, {
         environment: this.#environment,
         timeout: config.timeouts.initdb,
-        signal: config.signal,
+        // Windows ends only initdb itself, not the postgres processes that it runs, which would keep using the
+        // directory. An abort there waits for initdb to finish, within its deadline, and the cleanup then deletes
+        // the directory as on Linux and macOS.
+        signal: windows ? undefined : config.signal,
         redactLine: hideInitdbPassword,
         onLine: config.onLog === undefined ? undefined : line => config.onLog?.(line, "initdb"),
       });
+      if (result.timedOut && windows) {
+        // Windows ends only initdb itself: the copy that it starts with a restricted token under an administrator's
+        // token, and the postgres processes that it runs, may go on writing to the directory. It is kept, also when
+        // removing the password file fails.
+        this.#preserve = true;
+      }
     } finally {
       await rm(directory.initdbPasswordFile, { force: true });
+    }
+    if (result.timedOut && windows) {
+      // An abort, which Windows does not pass to initdb, changes nothing about that, so this comes before the abort
+      // check.
+      throw new StepError(
+        `initdb did not finish within ${config.timeouts.initdb} ms and was killed. Programs that it started may `
+          + `still run in the directory, so it is kept: ${directory.path}`,
+        { log: result.output },
+      );
     }
     this.#checkAbort();
     if (result.timedOut) {
@@ -291,13 +334,27 @@ class StartSequence {
         user: config.user,
         passwordFile: directory.passwordFile,
       });
-      const server = spawnServer(
-        this.#installation.executables.postgres,
-        directory.data,
-        invariantArguments(config.host, this.#port),
-        this.#environment,
-        log,
-      );
+      // An abort during the file writes above must not start a server: on Windows, the start's cleanup could stop it
+      // only once it is ready and its identity confirmed, which may take longer than the stop's first step.
+      this.#checkAbort();
+      const server = windows
+        ? startWindowsServer({
+          pgCtl: this.#installation.executables.pg_ctl,
+          dataDirectory: directory.data,
+          invariants: invariantArguments(config.host, this.#port),
+          environment: this.#environment,
+          log,
+          // A stop must still confirm the identity after the start was aborted, so it ignores the abort signal, and
+          // after the start ran out of time, so its deadline is the stop's.
+          confirmIdentity: timeout => this.#identityProblem(client, directory, timeout),
+        })
+        : spawnServer(
+          this.#installation.executables.postgres,
+          directory.data,
+          invariantArguments(config.host, this.#port),
+          this.#environment,
+          log,
+        );
       this.#server = server;
       const outcome = await this.#waitUntilReady(directory, server, client, deadline);
       if (outcome === "ready") return { client, server };
@@ -345,19 +402,13 @@ class StartSequence {
         );
       }
       const status = await readPostmasterStatus(directory.data);
-      if (status !== undefined && status.pid === server.child.pid && status.status === "ready") {
+      if (status !== undefined && server.ownsPid(status.pid) && status.status === "ready") {
         this.#phase = "ready";
-        // The identity check: a server that is not ours fails the login or reports another data directory.
-        try {
-          const reported =
-            (await runSql(client, "SELECT current_setting('data_directory');\n",
-              Math.min(remaining, config.timeouts.bootstrap), config.signal)).trim();
-          if (reported === directory.data) return "ready";
-          lastProblem = `the server on port ${this.#port} reports the data directory ${reported}`;
-        } catch (error) {
-          this.#checkAbort();
-          lastProblem = error instanceof SqlError ? error.message : describeError(error);
-        }
+        const problem = await this.#identityProblem(client, directory,
+          Math.min(remaining, config.timeouts.bootstrap), config.signal);
+        this.#checkAbort();
+        if (problem === undefined) return "ready";
+        lastProblem = problem;
       }
       try {
         await delay(pollInterval, undefined, { signal: config.signal });
@@ -365,6 +416,42 @@ class StartSequence {
         this.#checkAbort();
       }
     }
+  }
+
+  /**
+   * The identity check: `undefined` when the server on the port is this instance's, otherwise why not. A server that
+   * is not ours fails the login or reports another data directory.
+   */
+  async #identityProblem(
+    client: BootstrapClient,
+    directory: InstanceDirectory,
+    timeout: number,
+    signal?: AbortSignal,
+  ): Promise<string | undefined> {
+    let bytes: Buffer;
+    try {
+      // With SQL_ASCII as the client encoding, the server sends the setting's bytes as it keeps them, whatever the
+      // cluster's encoding, and hex keeps psql from dropping bytes that are no valid UTF-8.
+      bytes = Buffer.from(
+        (await runSql(client,
+          "SET client_encoding = 'SQL_ASCII';\n"
+            + "SELECT encode(textsend(current_setting('data_directory')), 'hex');\n", timeout,
+          signal)).trim(),
+        "hex",
+      );
+    } catch (error) {
+      return error instanceof SqlError ? error.message : describeError(error);
+    }
+    // The server keeps the directory in the bytes in which it received it: on Windows those of the ANSI code page.
+    const reported = windows
+      ? fromAnsiBytes(bytes, await ansiCodePage())
+      : new TextDecoder().decode(bytes);
+    const same = windows
+      ? sameWindowsPath(reported, directory.data)
+      : bytes.equals(Buffer.from(directory.data));
+    return same
+      ? undefined
+      : `the server on port ${this.#port} reports the data directory ${reported}`;
   }
 
   #checkAbort(): void {
@@ -386,12 +473,24 @@ class StartSequence {
     const config = this.#config;
     const aborted = config.signal?.aborted === true;
     const failure = error instanceof StepError ? error : undefined;
-    let keep = config.keepDirectory;
+    let keep = config.keepDirectory || this.#preserve;
     let cleanupError: unknown;
     try {
       const server = this.#server;
       if (server !== undefined && !server.exited()) {
-        const exit = await stopServerProcess(server, config.timeouts.stop);
+        let exit: ServerExit | undefined;
+        try {
+          exit = await server.stop(config.timeouts.stop);
+        } catch (problem) {
+          // Nothing was sent, and the server may write to its log until it ends.
+          if (this.#log !== undefined) void closeLogOnExit(server, this.#log);
+          throw new Error(
+            `${describeError(problem)} Its directory is kept: ${
+              this.#directory?.path ?? "unknown"
+            }`,
+            { cause: problem },
+          );
+        }
         if (exit === undefined) {
           keep = true;
           if (this.#log !== undefined) void closeLogOnExit(server, this.#log);
@@ -401,8 +500,24 @@ class StartSequence {
               + `its directory is kept: ${this.#directory?.path ?? "unknown"}`,
           );
         }
+        if (!server.processesEnded()) {
+          keep = true;
+          await this.#log?.close();
+          throw new Error(
+            "The server stopped, but another process kept its output pipe open and may still use its directory, "
+              + `which is kept: ${this.#directory?.path ?? "unknown"}`,
+          );
+        }
       }
       await this.#log?.close();
+      // An aborted start rejects with the abort reason, so an error that names the kept directory goes with it: the
+      // step's own, or one for the failure that came instead, such as a password file that could not be removed.
+      if (aborted && this.#preserve) {
+        throw failure ?? new Error(
+          `${describeError(error)} The directory is kept: ${this.#directory?.path ?? "unknown"}`,
+          { cause: error },
+        );
+      }
       if (this.#directory !== undefined && !keep) await deleteInstanceDirectory(this.#directory);
     } catch (problem) {
       keep = true;

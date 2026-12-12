@@ -18,7 +18,8 @@ export type LoopbackHost = "127.0.0.1" | "::1";
 export interface StartOptions {
   /**
    * The extracted installation to run: its root directory, or the result of `openInstallation`. Either way the start
-   * opens it again from its root and checks its manifest. The wrapper never writes to it.
+   * opens it again from its root and checks its manifest. The wrapper never writes to it. On Windows its path must
+   * not contain `%` or `!` and must consist of characters of the system's ANSI code page.
    */
   readonly installation?: Installation | string | undefined;
   /** Loopback address that the server listens on and every client uses. Default `"127.0.0.1"`. */
@@ -29,7 +30,7 @@ export interface StartOptions {
    * Bootstrap superuser. Default `"postgres"`. At most 63 bytes in UTF-8, no control characters, none of `"`,
    * `$`, `'` and `\`, which PostgreSQL refuses in the name of the bootstrap superuser, neither `"none"` nor
    * `"public"`, which PostgreSQL reserves, and none of `ENCODING`, `LC_COLLATE`, `LC_CTYPE`, `DATLOCALE`, `ICU_RULES`
-   * and `LOCALE_PROVIDER`, which initdb replaces in it.
+   * and `LOCALE_PROVIDER`, which initdb replaces in it. ASCII only on Windows.
    */
   readonly user?: string | undefined;
   /**
@@ -46,7 +47,9 @@ export interface StartOptions {
   /**
    * Parent of the instance directory, which the start creates and owns. Default `os.tmpdir()`. Use a directory that
    * only you can write to, or one with the sticky bit such as `/tmp`: whoever can rename entries in it can make the
-   * wrapper delete one of your directories.
+   * wrapper delete one of your directories. On Windows the same path rules apply as for `installation`, the directory
+   * must give no other user rights to what is created in it, and the instance directory gets an access list that grants
+   * only the current user.
    */
   readonly directory?: string | undefined;
   /**
@@ -66,7 +69,8 @@ export interface StartOptions {
   readonly signal?: AbortSignal | undefined;
   /**
    * Receives each line of initdb's and the server's output; a line longer than 16 KiB is cut and marked ` [cut]`. The
-   * server's output is also written whole to the instance's `server.log`, and a failed start's error carries the last
+   * server's output is also written whole to the instance's `server.log`; on Windows the server's lines also include
+   * those of `pg_ctl`, which starts it, and `server.log` does not hold these. A failed start's error carries the last
    * 16 KiB of the failed program's output. Where initdb prints the statement that sets the password, the rest of the
    * line is replaced with `[hidden]`, so no line contains the password. Errors thrown by the callback are ignored.
    */
@@ -93,7 +97,10 @@ export interface StartTimeouts {
   readonly startup?: number | undefined;
   /** Each SQL statement that the wrapper runs, such as creating the database. Default 10000. */
   readonly bootstrap?: number | undefined;
-  /** Each step of a stop: the fast shutdown, then the immediate one. Default 10000. */
+  /**
+   * Each step of a stop: the fast shutdown, then the immediate one. On Windows also the check, before the first step,
+   * that the server on the port is the instance's own. Default 10000.
+   */
   readonly stop?: number | undefined;
 }
 
@@ -301,6 +308,15 @@ function userOption(value: unknown): string | undefined {
   if (user !== undefined && /["$'\\]/.test(user)) {
     throw new TypeError(
       "user must not contain \", $, ' or \\; PostgreSQL refuses them in the bootstrap superuser.",
+    );
+  }
+  // On Windows the name reaches initdb and psql as a program argument, which Windows converts to the ANSI code
+  // page; only ASCII survives that in every code page.
+  if (user !== undefined && process.platform === "win32"
+    && /[\u0080-\u{10FFFF}]/u.test(user))
+  {
+    throw new TypeError(
+      "user must be ASCII on Windows, where PostgreSQL's programs receive it in the ANSI code page.",
     );
   }
   // initdb sets the password with ALTER USER, which PostgreSQL refuses for these names.

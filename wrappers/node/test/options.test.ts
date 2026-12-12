@@ -56,7 +56,16 @@ test("takes the root of an installation object, and the provider's own locale", 
 });
 
 test("accepts names of 63 bytes and refuses longer ones, which PostgreSQL would cut", () => {
-  assert.equal(startConfig({ installation: "i", user: "é".repeat(31) + "x" }).user.length, 32);
+  // The limit counts bytes in UTF-8, not characters.
+  assert.equal(startConfig({ installation: "i", database: "é".repeat(31) + "x" }).database.length,
+    32);
+  if (process.platform === "win32") {
+    // PostgreSQL's programs receive the user in the ANSI code page, and initdb fails with any byte outside ASCII.
+    assert.throws(() => startConfig({ installation: "i", user: "é" }),
+      /user must be ASCII on Windows/);
+  } else {
+    assert.equal(startConfig({ installation: "i", user: "é".repeat(31) + "x" }).user.length, 32);
+  }
   // PostgreSQL reserves only the lowercase names "none" and "public", and initdb replaces only uppercase keywords.
   assert.equal(startConfig({ installation: "i", user: "None" }).user, "None");
   assert.equal(startConfig({ installation: "i", user: "encoding" }).user, "encoding");

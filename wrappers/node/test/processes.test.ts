@@ -8,7 +8,7 @@
 /**
  * The process handling on Linux and macOS without a real installation: deadlines that hold while a program's
  * descendants keep its output open, and server processes that only a failed spawn or a real exit ends. Also the
- * reading of the server's output, on every platform.
+ * reading of the server's output, and the rejection of a program that cannot be started, on every platform.
  */
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -65,8 +65,18 @@ test("hides the password in initdb's password statement, also with doubled quote
   assert.equal(hideInitdbPassword(other), other);
 });
 
+test("rejects, instead of throwing, when a program cannot be started", async () => {
+  // Node's spawn throws at once for some failures, such as an argument with a NUL character or an executable of the
+  // wrong format, and reports others through "error"; a caller sees a rejection for both.
+  let result: Promise<unknown> | undefined;
+  assert.doesNotThrow(() => {
+    result = run(process.execPath, ["\0"], { environment, timeout: 5000 });
+  });
+  await assert.rejects(result ?? Promise.resolve(), /null bytes/);
+});
+
 describe("process handling on Linux and macOS", {
-  skip: process.platform === "win32" && "the wrapper starts no server on Windows yet",
+  skip: process.platform === "win32" && "these cases use a POSIX shell and POSIX signals",
 }, () => {
   test("settles at its deadline while a process that the ended program started holds the output", async () => {
     const started = Date.now();

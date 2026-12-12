@@ -11,10 +11,13 @@
  * the handle's `clientEnvironment()`.
  */
 import assert from "node:assert/strict";
+import { type ChildProcess, spawn } from "node:child_process";
 import { readdirSync, statSync } from "node:fs";
 import {
+  appendFile,
   cp,
   lstat,
+  mkdir,
   mkdtemp,
   readdir,
   readFile,
@@ -25,9 +28,9 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, test } from "node:test";
+import { describe, test as nodeTest, type TestFn, type TestOptions } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { inspect } from "node:util";
 import { childEnvironment, run } from "../src/child.ts";
@@ -35,17 +38,29 @@ import { StartError, StopError } from "../src/errors.ts";
 import type { ConnectionConfig } from "../src/index.ts";
 import type { PostgresInstance } from "../src/instance.ts";
 import { openInstallation } from "../src/installation.ts";
+import { passwordFileLine } from "../src/configuration.ts";
 import type { StartOptions } from "../src/options.ts";
+import { readPostmasterStatus, ServerLog } from "../src/server.ts";
 import { hideInitdbPassword, startPostgres, withPostgres } from "../src/start.ts";
+import { startWindowsServer } from "../src/windows-server.ts";
+import { ansiCodePage, unchangedInCodePage } from "../src/windows.ts";
 
 const installation = process.env["PORTABLE_POSTGRES_TEST_INSTALLATION"];
+const windows = process.platform === "win32";
 const skip = installation === undefined
   ? "PORTABLE_POSTGRES_TEST_INSTALLATION is not set"
-  : process.platform === "win32"
-    ? "the Windows lifecycle is not implemented yet"
-    : process.getuid?.() === 0
-      ? "PostgreSQL refuses to run as root"
-      : false;
+  : process.getuid?.() === 0
+    ? "PostgreSQL refuses to run as root"
+    : false;
+
+/**
+ * A case with a time limit far above its usual duration on a slow runner, so that a hang fails the case instead of
+ * blocking the run. The test script's `--test-force-exit` then ends the process that a hung server keeps alive.
+ */
+function test(name: string, ...rest: [TestFn] | [TestOptions, TestFn]): void {
+  const [options, fn] = rest.length === 1 ? [{}, rest[0]] : rest;
+  void nodeTest(name, { timeout: 10 * 60_000, ...options }, fn);
+}
 
 /** Runs SQL through the installation's psql with nothing but the handle's client environment. */
 async function query(instance: PostgresInstance, sql: string, database?: string): Promise<string> {
@@ -106,6 +121,57 @@ async function mode(path: string): Promise<number> {
   return (await stat(path)).mode & 0o777;
 }
 
+/** The entries of a Windows access list as `icacls` prints them, such as `HOST\\user:(OI)(CI)(F)`. */
+async function accessList(path: string): Promise<string[]> {
+  const systemRoot = process.env["SYSTEMROOT"] ?? "C:\\Windows";
+  const result = await run(join(systemRoot, "System32", "icacls.exe"), [path], {
+    environment: { SYSTEMROOT: systemRoot },
+    timeout: 10_000,
+  });
+  assert.equal(result.code, 0, result.output);
+  const [first = "", ...rest] = result.stdout.split(/\r?\n/);
+  // Entries have the form `account:(rights)`; the summary line, which Windows translates, has none.
+  return [first.slice(path.length), ...rest].map(line => line.trim())
+    .filter(line => line.includes(":("));
+}
+
+/** Whether only the current user has access on Windows; `inherited` allows an entry inherited from the parent. */
+async function onlyCurrentUser(path: string, inherited: boolean): Promise<void> {
+  const entries = await accessList(path);
+  assert.equal(entries.length, 1, `${path}: ${entries.join(", ")}`);
+  const [entry = ""] = entries;
+  assert.ok(entry.toLowerCase().includes("\\" + userInfo().username.toLowerCase() + ":"), entry);
+  if (!inherited) assert.ok(!entry.includes("(I)"), entry);
+}
+
+/**
+ * The short 8.3 form of a Windows path, or the path itself when the volume creates no short names. The path travels in
+ * the environment, because Node quotes arguments in a way that cmd.exe would not read. The COM object comes from .NET,
+ * not `New-Object`: PowerShell finds a command by searching its modules, which took up to a minute on GitHub's runners.
+ * The time limit leaves room for a slow start of PowerShell there.
+ */
+async function shortPath(path: string): Promise<string> {
+  const systemRoot = process.env["SYSTEMROOT"] ?? "C:\\Windows";
+  const result = await run(
+    join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "[Activator]::CreateInstance([Type]::GetTypeFromProgID('Scripting.FileSystemObject'))"
+      + ".GetFolder($env:SHORT_PATH_OF).ShortPath",
+    ],
+    { environment: { SYSTEMROOT: systemRoot, SHORT_PATH_OF: path }, timeout: 180_000 },
+  );
+  assert.equal(result.code, 0, result.output);
+  return result.stdout.trim() || path;
+}
+
+/** A data directory as the server reports it: with `/` on Windows. */
+function reported(path: string): string {
+  return windows ? path.replaceAll("\\", "/") : path;
+}
+
 async function ipv6Loopback(): Promise<boolean> {
   const server = createServer();
   return new Promise(resolve => {
@@ -114,7 +180,7 @@ async function ipv6Loopback(): Promise<boolean> {
   });
 }
 
-describe("the lifecycle on Linux and macOS", { skip }, () => {
+describe("the lifecycle", { skip }, () => {
   test("starts, answers, and stops and deletes its directory", async () => {
     const parent = await parentDirectory();
     let instance: PostgresInstance | undefined;
@@ -124,11 +190,19 @@ describe("the lifecycle on Linux and macOS", { skip }, () => {
       assert.equal(dirname(instance.directory), parent);
       assert.equal(await query(instance, "SELECT 1;"), "1");
       assert.match(await query(instance, "SHOW server_version;"), /^18\./);
-      assert.equal(await mode(instance.directory), 0o700);
-      assert.equal(await mode(join(instance.directory, "data")), 0o700);
-      assert.equal(await mode(join(instance.directory, "pgpass")), 0o600);
-      assert.equal(await mode(join(instance.directory, "openssl.cnf")), 0o600);
-      assert.equal(await mode(join(instance.directory, "owner.json")), 0o600);
+      if (windows) {
+        // Windows ignores modes: the directory's own entry grants the user alone, and everything in it inherits it.
+        await onlyCurrentUser(instance.directory, false);
+        for (const name of ["data", "pgpass", "openssl.cnf", "owner.json", "server.log"]) {
+          await onlyCurrentUser(join(instance.directory, name), true);
+        }
+      } else {
+        assert.equal(await mode(instance.directory), 0o700);
+        assert.equal(await mode(join(instance.directory, "data")), 0o700);
+        assert.equal(await mode(join(instance.directory, "pgpass")), 0o600);
+        assert.equal(await mode(join(instance.directory, "openssl.cnf")), 0o600);
+        assert.equal(await mode(join(instance.directory, "owner.json")), 0o600);
+      }
       await assert.rejects(lstat(join(instance.directory, "pwfile")), { code: "ENOENT" });
       assert.match(await readFile(join(instance.directory, "server.log"), "utf8"),
         /ready to accept connections/);
@@ -177,6 +251,31 @@ describe("the lifecycle on Linux and macOS", { skip }, () => {
           "i und",
         );
       });
+    // The identity check compares the data directory that the server reports without converting it to the client's
+    // encoding, so a directory with a character outside ASCII works in a cluster that is not UTF-8.
+    const codePage = windows ? await ansiCodePage() : undefined;
+    const character = ["é", "ж", "日", "α"].find(candidate =>
+      !windows || unchangedInCodePage(candidate, codePage ?? 0)
+    );
+    if (character !== undefined) {
+      const parent = await parentDirectory();
+      try {
+        const directory = join(parent, character);
+        await mkdir(directory);
+        await withPostgres(
+          { installation, directory, locale: { encoding: "LATIN1", provider: "libc" } },
+          async instance => {
+            assert.equal(
+              await query(instance, "SELECT pg_encoding_to_char(encoding) FROM pg_database "
+                + "WHERE datname = current_database();"),
+              "LATIN1",
+            );
+          },
+        );
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    }
   });
 
   test("runs transactions and concurrent sessions, and creates and drops databases", async () => {
@@ -197,7 +296,18 @@ describe("the lifecycle on Linux and macOS", { skip }, () => {
       await writer;
       assert.equal(await query(instance, "SELECT count(*) FROM item;"), "1");
 
-      const name = "da=ta \"q\" 'x' ü";
+      // psql on Windows receives PGDATABASE in the ANSI code page, and libpq sends those bytes unconverted, so it
+      // connects by an ASCII name only. The wrapper's own statements travel as UTF-8 and store any name.
+      if (windows) {
+        const wide = "日本 ā";
+        await instance.createDatabase(wide);
+        assert.equal(
+          await query(instance, `SELECT count(*) FROM pg_database WHERE datname = '${wide}';`),
+          "1",
+        );
+        await instance.dropDatabase(wide);
+      }
+      const name = windows ? "da=ta \"q\" 'x'" : "da=ta \"q\" 'x' ü";
       await query(instance, 'CREATE ROLE "own=er ü";');
       await instance.createDatabase(name, { owner: "own=er ü" });
       assert.equal(await query(instance, "SELECT current_database();", name), name);
@@ -224,12 +334,15 @@ describe("the lifecycle on Linux and macOS", { skip }, () => {
 
   test("encodes user, password and database names in every client value", async () => {
     const host = await ipv6Loopback() ? "::1" : "127.0.0.1";
+    if (windows) {
+      await assert.rejects(start({ user: "us=er é" }), /user must be ASCII on Windows/);
+    }
     const options = {
       installation,
       host,
-      user: "us=er; é",
+      user: windows ? "us=er;" : "us=er; é",
       password: "p:a@s/s\\w 'x'",
-      database: "da=ta 'x' ü",
+      database: windows ? "da=ta 'x'" : "da=ta 'x' ü",
     } as const;
     await withPostgres(options, async instance => {
       assert.equal(await query(instance, "SELECT current_user || '/' || current_database();"),
@@ -294,11 +407,12 @@ describe("the lifecycle on Linux and macOS", { skip }, () => {
   test("resolves an instance directory behind a symlink, which the identity check then passes", async () => {
     const parent = await parentDirectory();
     try {
-      await symlink(parent, parent + "-link");
+      // A junction on Windows, which needs no symlink privilege; other platforms ignore the type.
+      await symlink(parent, parent + "-link", "junction");
       await withPostgres({ installation, directory: parent + "-link" }, async instance => {
         assert.equal(dirname(instance.directory), parent);
         assert.equal(await query(instance, "SHOW data_directory;"),
-          join(instance.directory, "data"));
+          reported(join(instance.directory, "data")));
       });
     } finally {
       await rm(parent + "-link", { force: true });
@@ -307,20 +421,53 @@ describe("the lifecycle on Linux and macOS", { skip }, () => {
   });
 
   test("reports a server that exited on its own, and keeps its directory", async () => {
-    const instance = await start();
+    const logged: string[] = [];
+    const instance = await start({ onLog: line => logged.push(line) });
     try {
       const pid = Number(
         (await readFile(join(instance.directory, "data", "postmaster.pid"), "utf8")).split("\n")[0],
       );
+      // The server's lines reach onLog while it runs, without a stop() or another read that the wrapper triggers: on
+      // Windows, the log is read every 200 ms.
+      await query(instance, "DO $$ BEGIN RAISE LOG 'reaches onLog while the server runs'; END $$;");
+      await delay(500);
+      assert.ok(logged.some(line => line.endsWith("LOG:  reaches onLog while the server runs")),
+        logged.join("\n"));
       // An immediate shutdown that the handle did not ask for. Unlike SIGKILL, it removes the server's System V
-      // shared memory, which a killed server leaves behind in the kernel.
-      process.kill(pid, "SIGQUIT");
-      assert.deepEqual(await instance.exited, { code: 0, signal: null });
+      // shared memory, which a killed server leaves behind in the kernel. On Windows, process.kill would write a crash
+      // dump for SIGQUIT, and the wrapper learns no exit status.
+      const expected = windows ? { code: null, signal: null } : { code: 0, signal: null };
+      if (windows) {
+        const result = await run(instance.installation.executables.pg_ctl, [
+          "stop",
+          "-D",
+          join(instance.directory, "data"),
+          "-m",
+          "immediate",
+          "-w",
+        ], {
+          environment: childEnvironment(dirname(instance.installation.executables.pg_ctl),
+            join(instance.directory, "openssl.cnf")),
+          timeout: 30_000,
+        });
+        assert.equal(result.code, 0, result.output);
+      } else {
+        process.kill(pid, "SIGQUIT");
+      }
+      assert.deepEqual(await instance.exited, expected);
       assert.equal(instance.state, "exited");
+      // The handle stops reading server.log once the server has ended, also without a stop(): a line that comes
+      // later reaches no onLog. It comes after the log's last read, which follows the end within milliseconds, and the
+      // check waits more than two of the 200 ms intervals at which Windows reads the log. stop() would read the log
+      // once more as it closes it, so the check comes first.
+      await delay(300);
+      await appendFile(join(instance.directory, "server.log"), "after the end\n");
+      await delay(500);
+      assert.ok(!logged.includes("after the end"), "the log was still read after the server's end");
       await assert.rejects(instance.stop(), (error: unknown) => {
         assert.ok(error instanceof StopError);
         assert.equal(error.directory, instance.directory);
-        assert.deepEqual(error.exit, { code: 0, signal: null });
+        assert.deepEqual(error.exit, expected);
         return true;
       });
       await assert.rejects(instance.createDatabase("x"), /the server is exited/);
@@ -355,6 +502,28 @@ describe("the lifecycle on Linux and macOS", { skip }, () => {
           (error: unknown) => error === reason,
         );
         assert.deepEqual(await readdir(parent), [], phase);
+      }
+      if (windows) {
+        // Windows lets initdb finish after an abort, because killing it would not end the programs that it runs.
+        // When initdb then runs out of time, the start keeps the directory and names it besides the abort reason.
+        // initdb prints its first line after about 0.2 s and runs about 3 s on Windows, so the abort comes well
+        // before the 1 s deadline, and the deadline before initdb's end, with more margin toward slower machines.
+        const controller = new AbortController();
+        const reason = new Error("aborted while initdb runs");
+        const error = await start({
+          directory: parent,
+          signal: controller.signal,
+          timeouts: { initdb: 1000 },
+          onLog: (_line, source) => {
+            if (source === "initdb") controller.abort(reason);
+          },
+        }).then(() => assert.fail("the start succeeded"), (rejection: unknown) => rejection);
+        assert.ok(error instanceof AggregateError, inspect(error));
+        assert.equal(error.errors[0], reason);
+        assert.match(error.message, /initdb did not finish within 1000 ms/);
+        const [kept] = await readdir(parent);
+        assert.ok(kept !== undefined && error.message.includes(join(parent, kept)), error.message);
+        await rm(join(parent, kept), { recursive: true, force: true, maxRetries: 100 });
       }
     } finally {
       await rm(parent, { recursive: true, force: true });
@@ -407,15 +576,16 @@ describe("the lifecycle on Linux and macOS", { skip }, () => {
         directory: parent,
         onLog: (_line, source) => {
           sources.add(source);
-          // The file exists only while initdb runs.
-          if (source === "initdb" && passwordFileMode === undefined) {
+          // The file exists only while initdb runs. Windows ignores modes: the file inherits the instance
+          // directory's access list, which the first test checks for the files that the start writes there.
+          if (source === "initdb" && passwordFileMode === undefined && !windows) {
             const [entry = ""] = readdirSync(parent);
             passwordFileMode = statSync(join(parent, entry, "pwfile")).mode & 0o777;
           }
         },
       });
       assert.deepEqual([...sources].sort(), ["initdb", "server"]);
-      assert.equal(passwordFileMode, 0o600);
+      if (!windows) assert.equal(passwordFileMode, 0o600);
       assert.ok(!(await readdir(instance.directory)).includes("pwfile"));
       await instance.stop();
     } finally {
@@ -444,15 +614,18 @@ describe("the lifecycle on Linux and macOS", { skip }, () => {
           withoutPassword(error);
           return true;
         });
-      // initdb runs the programs of its own directory through /bin/sh, which would run $(...) in the path.
-      const copy = join(await parentDirectory(), "installation $(true)");
+      // initdb runs the programs of its own directory through /bin/sh, which would run $(...) in the path. On Windows
+      // pg_ctl passes the path through cmd.exe, which expands %.
+      const copy = join(await parentDirectory(),
+        windows ? "installation %PATH%" : "installation $(true)");
       try {
         await cp(installation ?? "", copy, { recursive: true, verbatimSymlinks: true });
         await assert.rejects(startLogged({ installation: copy, directory: parent, password }),
           (error: unknown) => {
             assert.ok(error instanceof StartError);
             assert.equal(error.phase, "preflight");
-            assert.match(error.message, /passes it to a shell/);
+            assert.match(error.message,
+              windows ? /contains %, which cmd\.exe expands/ : /passes it to a shell/);
             withoutPassword(error);
             return true;
           });
@@ -507,16 +680,27 @@ describe("the lifecycle on Linux and macOS", { skip }, () => {
           withoutPassword(error);
           return true;
         });
-      // The deadline kills initdb with every process it started, so the directory is deleted too.
+      // The deadline kills initdb with every process it started, so the directory is deleted too. Windows ends only
+      // initdb, so the directory is kept, and the test deletes it once nothing uses it any more.
+      let keptByInitdb: string | undefined;
       await assert.rejects(startLogged({ directory: parent, password, timeouts: { initdb: 1 } }),
         (error: unknown) => {
           assert.ok(error instanceof StartError);
           assert.equal(error.phase, "initdb");
           assert.match(error.message, /initdb did not finish within 1 ms/);
-          assert.equal(error.directory, undefined);
+          if (windows) {
+            assert.ok(error.directory !== undefined);
+            assert.match(error.message, /so it is kept/);
+            keptByInitdb = error.directory;
+          } else {
+            assert.equal(error.directory, undefined);
+          }
           withoutPassword(error);
           return true;
         });
+      if (keptByInitdb !== undefined) {
+        await rm(keptByInitdb, { recursive: true, force: true, maxRetries: 100 });
+      }
       assert.ok(logged.length > 0);
       assert.ok(!logged.join("\n").includes(password), "an onLog line contains the password");
       assert.deepEqual(await readdir(parent), []);
@@ -524,6 +708,171 @@ describe("the lifecycle on Linux and macOS", { skip }, () => {
       const [kept] = await readdir(parent);
       assert.ok(kept?.startsWith("portable-postgres-"),
         "keepDirectory keeps the stopped instance's directory");
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  test(
+    "on Windows, refuses paths that cmd.exe or the ANSI code page would change, and accepts the others",
+    {
+      skip: !windows && "Windows only",
+    },
+    async () => {
+      const parent = await parentDirectory();
+      try {
+        const codePage = await ansiCodePage();
+        const refuse = async (name: string, message: RegExp): Promise<void> => {
+          const directory = join(parent, name);
+          await mkdir(directory);
+          await assert.rejects(start({ directory }), (error: unknown) => {
+            assert.ok(error instanceof StartError);
+            assert.equal(error.phase, "preflight");
+            assert.match(error.message, message);
+            return true;
+          });
+          assert.deepEqual(await readdir(directory), [], name);
+        };
+        await refuse("a%b", /contains %, which cmd\.exe expands/);
+        await refuse("a!b", /contains !, which cmd\.exe expands/);
+        if (codePage !== 65_001) {
+          await refuse("outside \u{1F600}", /do not reach PostgreSQL unchanged|could not be read/);
+        }
+        // A character of the code page reaches the programs unchanged, so such a path works.
+        const inside = ["é", "ж", "日", "α"].find(character =>
+          unchangedInCodePage(character, codePage ?? 0)
+        );
+        if (inside !== undefined) {
+          const directory = join(parent, "inside " + inside);
+          await mkdir(directory);
+          await withPostgres({ installation, directory }, async instance => {
+            assert.equal(dirname(instance.directory), directory);
+            assert.equal(await query(instance, "SELECT 1;"), "1");
+          });
+        }
+        // The start resolves a short name, so the identity check compares the server's long form with its own.
+        const short = await shortPath(parent);
+        if (short !== parent) {
+          await withPostgres({ installation, directory: short }, async instance => {
+            assert.equal(dirname(instance.directory), parent);
+            assert.equal(await query(instance, "SELECT 1;"), "1");
+          });
+        }
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test("on Windows, sends no stop signal while it cannot confirm the server's identity", {
+    skip: !windows && "Windows only",
+  }, async () => {
+    const instance = await start();
+    const passwordFile = join(instance.directory, "pgpass");
+    const original = await readFile(passwordFile, "utf8");
+    try {
+      // The identity query logs in with this file; a wrong password fails it, as a server that is not ours would.
+      await writeFile(passwordFile,
+        passwordFileLine(instance.host, instance.port, instance.user, "wrong password"));
+      await assert.rejects(instance.stop(), (error: unknown) => {
+        assert.ok(error instanceof StopError);
+        assert.match(error.message, /sent the server no stop signal/);
+        assert.equal(error.directory, instance.directory);
+        return true;
+      });
+      assert.equal(instance.state, "ready");
+      await writeFile(passwordFile, original);
+      assert.equal(await query(instance, "SELECT 1;"), "1", "the server still serves");
+      // A later stop() tries again, and stops the server once it confirms the identity.
+      await instance.stop();
+      assert.equal(instance.state, "stopped");
+      await assert.rejects(lstat(instance.directory), { code: "ENOENT" });
+    } finally {
+      await writeFile(passwordFile, original).catch(() => {});
+      await stopLeftover(instance);
+    }
+  });
+
+  test("on Windows, sends no stop signal during a shutdown that something else started", {
+    skip: !windows && "Windows only",
+  }, async () => {
+    const instance = await start();
+    let session: ChildProcess | undefined;
+    try {
+      // A smart shutdown that something else started waits for the open session and refuses new connections, the
+      // identity query's too, so stop() again sends nothing and names the cause.
+      const psql = instance.installation.executables.psql;
+      session = spawn(psql, ["--no-psqlrc", "--command=SELECT pg_sleep(300);"], {
+        env: { PATH: dirname(psql), LC_ALL: "C", ...instance.clientEnvironment() },
+        stdio: "ignore",
+      });
+      await waitForSession(instance, "SELECT pg_sleep");
+      const data = join(instance.directory, "data");
+      const pgCtl = instance.installation.executables.pg_ctl;
+      const controlEnvironment = {
+        PATH: dirname(pgCtl),
+        SYSTEMROOT: process.env["SYSTEMROOT"] ?? "C:\\Windows",
+      };
+      const smart = await run(pgCtl, ["stop", "-D", data, "-m", "smart", "--no-wait"], {
+        environment: controlEnvironment,
+        timeout: 30_000,
+      });
+      assert.equal(smart.code, 0, smart.output);
+      const deadline = Date.now() + 30_000;
+      while ((await readPostmasterStatus(data))?.status !== "stopping") {
+        assert.ok(Date.now() < deadline, "the server did not begin its smart shutdown within 30 s");
+        await delay(50);
+      }
+      await assert.rejects(instance.stop(), (error: unknown) => {
+        assert.ok(error instanceof StopError);
+        assert.match(error.message, /sent the server no stop signal.*shutting down/s);
+        assert.equal(error.directory, instance.directory);
+        return true;
+      });
+      assert.equal(instance.state, "ready");
+      // The test ends the shutdown itself; stop() then reports that the server ended on its own.
+      const fast = await run(pgCtl, ["stop", "-D", data, "-m", "fast"], {
+        environment: controlEnvironment,
+        timeout: 30_000,
+      });
+      assert.equal(fast.code, 0, fast.output);
+      // Read through a function: the assertion above narrows the property, which the server's end changes.
+      const state = (): string => instance.state;
+      while (state() !== "exited") {
+        assert.ok(Date.now() < deadline + 30_000, "the handle did not see the server's end");
+        await delay(100);
+      }
+      await assert.rejects(instance.stop(), /exited on its own/);
+    } finally {
+      session?.kill();
+      if (await stopLeftover(instance)) {
+        await rm(instance.directory, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test("on Windows, passes pg_ctl's own errors to the log", {
+    skip: !windows && "Windows only",
+  }, async () => {
+    const parent = await parentDirectory();
+    try {
+      // pg_ctl refuses a data directory without PG_VERSION on its standard error, before it runs cmd.exe or the
+      // server, so only its own message can explain the end. "pg_ctl:" is the program's name, in every language.
+      const { executables } = await openInstallation(installation ?? "");
+      const data = join(parent, "data");
+      await mkdir(data);
+      const log = new ServerLog(join(parent, "server.log"), undefined, { follow: true });
+      const server = startWindowsServer({
+        pgCtl: executables.pg_ctl,
+        dataDirectory: data,
+        invariants: [],
+        environment: { SYSTEMROOT: process.env["SYSTEMROOT"] ?? "C:\\Windows" },
+        log,
+        confirmIdentity: () => Promise.resolve(undefined),
+      });
+      assert.deepEqual(await server.exit, { code: null, signal: null });
+      assert.match(log.tail(), /^pg_ctl: /m);
+      await log.close();
     } finally {
       await rm(parent, { recursive: true, force: true });
     }

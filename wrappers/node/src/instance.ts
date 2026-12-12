@@ -18,7 +18,6 @@ import {
   type ServerExit,
   type ServerLog,
   type ServerProcess,
-  stopServerProcess,
 } from "./server.ts";
 import { describeError, isRecord } from "./util.ts";
 
@@ -49,7 +48,9 @@ export interface PostgresInstance extends AsyncDisposable {
   /**
    * `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE`, `PGPASSFILE` (the instance's private password file) and
    * `PGREQUIREAUTH=scram-sha-256`, with which libpq 16 or later refuses to hand the password to another program on
-   * the port, for example after the server has ended. Older libpq ignores the variable.
+   * the port, for example after the server has ended. Older libpq ignores the variable. On Windows, programs such as
+   * psql read the environment in the ANSI code page, and libpq sends those bytes unconverted, so they connect to a
+   * database whose name is not ASCII only when that code page is UTF-8 (65001).
    */
   readonly clientEnvironment: (database?: string) => Record<string, string>;
   /** Names may contain any character except control characters. */
@@ -60,7 +61,11 @@ export interface PostgresInstance extends AsyncDisposable {
   readonly dropDatabase: (name: string, options?: { force?: boolean | undefined }) => Promise<void>;
   /**
    * Stops the server and deletes the instance directory. Concurrent calls share one promise; a call after a
-   * rejection tries again. Resolves only after the server is proven stopped.
+   * rejection tries again. Resolves only after the server is proven stopped. Call it also after the server ended on
+   * its own: it then rejects with how the server ended, keeps the directory for diagnosis, and closes the server
+   * log. On Windows the stop first confirms the
+   * server's identity with a query, and sends nothing while it cannot, for example while every connection slot is
+   * taken or while a shutdown that something else started is under way.
    */
   readonly stop: () => Promise<void>;
 }
@@ -125,6 +130,10 @@ class Instance implements PostgresInstance {
     this.installation = parts.installation;
     this.directory = parts.directory.path;
     this.exited = parts.server.exit;
+    // The log closes once the server ends, whatever the state: no stop() may follow an end on its own, or one during a
+    // stop that failed or ran out of time, and on Windows the log is read at intervals until it closes. A later stop()
+    // closes it again before it returns, which does no harm.
+    void closeLogOnExit(parts.server, parts.log);
     void this.exited.then(() => {
       if (this.#state === "ready") this.#state = "exited";
     });
@@ -216,10 +225,18 @@ class Instance implements PostgresInstance {
     }
     if (!this.#serverStopped) {
       this.#state = "stopping";
-      const exit = await stopServerProcess(server, this.#parts.stopTimeout);
+      let exit;
+      try {
+        exit = await server.stop(this.#parts.stopTimeout);
+      } catch (error) {
+        // Nothing was sent, so a later stop() tries again, or reports the end if the server ended meanwhile.
+        this.#state = server.exited() ? "exited" : "ready";
+        throw new StopError(`${describeError(error)} Its directory is kept: ${directory.path}`, {
+          directory: directory.path,
+        }, { cause: error });
+      }
       if (exit === undefined) {
-        // The server may still write to its log; the log closes once the server ends, even without another stop().
-        void closeLogOnExit(server, log);
+        // The server may still write to its log, which closes once the server ends (see the constructor).
         throw new StopError(
           `The server did not stop within two steps of ${this.#parts.stopTimeout} ms; `
             + `its directory is kept: ${directory.path}`,
@@ -277,7 +294,8 @@ export function createInstance(parts: InstanceParts): PostgresInstance {
   return new Instance(parts);
 }
 
-/** Describes how a process exited, for error messages. */
+/** Describes how a process exited, for error messages. On Windows the wrapper learns no exit status of the server. */
 export function describeExit(exit: ServerExit): string {
-  return exit.code === null ? `signal ${exit.signal ?? "unknown"}` : `exit code ${exit.code}`;
+  if (exit.code !== null) return `exit code ${exit.code}`;
+  return exit.signal === null ? "an unknown exit status" : `signal ${exit.signal}`;
 }

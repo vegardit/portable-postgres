@@ -13,6 +13,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isRecord } from "./util.ts";
+import { restrictToCurrentUser } from "./windows.ts";
 
 export interface InstanceDirectory {
   /** The resolved directory, in the one form that every later path uses. */
@@ -27,14 +28,23 @@ export interface InstanceDirectory {
   readonly initdbPasswordFile: string;
 }
 
-/** Creates a new instance directory in `parent`, readable only by the current user on Linux and macOS. */
+/** Creates a new instance directory in `parent`, readable only by the current user. */
 export async function createInstanceDirectory(parent: string): Promise<InstanceDirectory> {
   // One form for every later path: Windows can give short 8.3 names, and macOS's temporary directory is behind a
   // symlink. The server reports its data directory in resolved form, which the readiness check compares. The name
-  // that mkdtemp adds is already in that form, so resolving the parent is enough. mkdtemp creates the directory for
-  // the current user only (0700 on Linux and macOS).
+  // that mkdtemp adds is already in that form, so resolving the parent is enough.
   const path = await mkdtemp(join(await realpath(parent), "portable-postgres-"));
   try {
+    // The directory must be the user's alone: pgpass holds the password in plain text, pwfile holds it during initdb,
+    // and data/ holds the database. The Windows server control also relies on it: it trusts postmaster.pid as its
+    // server's, and after its first stop signal it skips the identity check (see windows-server.ts). On Linux and
+    // macOS, mkdtemp creates the directory with mode 0700, and PostgreSQL refuses a data directory that others can
+    // access. On Windows, Node ignores the mode and PostgreSQL skips that check, so the directory gets whatever access
+    // list the parent passes on. That can include other accounts even inside the user's profile, such as extra
+    // entries that a program added to Temp, and outside it, such as a drive root's modify right for Authenticated
+    // Users. The restriction leaves only the user's own entry, and refuses the directory when anything else remains in
+    // its list, or when something is already in it.
+    if (process.platform === "win32") await restrictToCurrentUser(path);
     const token = randomBytes(16).toString("hex");
     const owner = { token, wrapperVersion: await wrapperVersion(), pid: process.pid };
     await writePrivateFile(join(path, "owner.json"), JSON.stringify(owner, null, 2) + "\n");
