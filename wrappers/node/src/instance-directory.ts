@@ -10,7 +10,16 @@
  * `server.log`. Only the handle whose token `owner.json` holds deletes it.
  */
 import { randomBytes } from "node:crypto";
-import { mkdtemp, readdir, readFile, realpath, rm, rmdir, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  rmdir,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "./util.ts";
@@ -80,10 +89,15 @@ export async function deleteInstanceDirectory(directory: InstanceDirectory): Pro
   try {
     owner = JSON.parse(await readFile(ownerFile, "utf8"));
   } catch (error) {
-    if (emptied.has(directory) && (error as NodeJS.ErrnoException).code === "ENOENT") {
-      // Without recursion: whatever appeared in the directory since it was emptied is not known to be the handle's.
-      await removeEmptyDirectory(directory.path);
-      return;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      if (emptied.has(directory)) {
+        // Without recursion: whatever appeared in the directory since it was emptied is not known to be the handle's.
+        await removeEmptyDirectory(directory.path);
+        return;
+      }
+      // A directory that is gone leaves nothing to delete, also for a handle that did not empty it, such as the
+      // caller's after its supervisor had deleted the directory but ended before it could report that.
+      if (await gone(directory.path)) return;
     }
     throw new Error(`${directory.path} has no readable owner.json; it is not deleted.`, {
       cause: error,
@@ -120,6 +134,16 @@ async function removeEmptyDirectory(path: string): Promise<void> {
       if (attempt > 3 || !transientRemovalCodes.has(code)) throw error;
       await delay(100 * attempt);
     }
+  }
+}
+
+/** Whether nothing is at `path` any more. */
+async function gone(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
   }
 }
 

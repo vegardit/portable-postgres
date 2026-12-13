@@ -11,6 +11,10 @@
  */
 import { run } from "./child.ts";
 import { authenticationMethod } from "./configuration.ts";
+import { describeError } from "./util.ts";
+import { ansiCodePage, fromAnsiBytes, sameWindowsPath } from "./windows.ts";
+
+const windows = process.platform === "win32";
 
 /** What the bootstrap client connects to. */
 export interface BootstrapClient {
@@ -102,4 +106,42 @@ export async function runSql(
     });
   }
   return result.stdout;
+}
+
+/**
+ * The identity check: `undefined` when the server that `client` reaches is the one of `dataDirectory`, otherwise why
+ * not. A server that is not ours fails the login or reports another data directory.
+ */
+export async function identityProblem(
+  client: BootstrapClient,
+  dataDirectory: string,
+  timeout: number,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  let bytes: Buffer;
+  try {
+    // With SQL_ASCII as the client encoding, the server sends the setting's bytes as it keeps them, whatever the
+    // cluster's encoding, and hex keeps psql from dropping bytes that are no valid UTF-8.
+    bytes = Buffer.from(
+      (await runSql(client,
+        "SET client_encoding = 'SQL_ASCII';\n"
+          + "SELECT encode(textsend(current_setting('data_directory')), 'hex');\n", timeout,
+        signal)).trim(),
+      "hex",
+    );
+  } catch (error) {
+    return error instanceof SqlError ? error.message : describeError(error);
+  }
+  // The server keeps the directory in the bytes in which it received it: on Windows those of the ANSI code page.
+  const reported = windows
+    ? fromAnsiBytes(bytes, await ansiCodePage())
+    : new TextDecoder().decode(bytes);
+  const same = windows
+    ? sameWindowsPath(reported, dataDirectory)
+    : bytes.equals(Buffer.from(dataDirectory));
+  return same
+    ? undefined
+    : `the server on port ${
+      client.environment["PGPORT"] ?? "unknown"
+    } reports the data directory ${reported}`;
 }

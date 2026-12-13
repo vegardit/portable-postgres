@@ -38,24 +38,32 @@ export function childEnvironment(
   binDirectory: string,
   opensslConfiguration: string,
 ): Record<string, string> {
-  const environment: Record<string, string> = {};
-  const copy = (name: string): void => {
-    const value = process.env[name];
-    if (value !== undefined && value !== "") environment[name] = value;
-  };
+  const environment = hostEnvironment();
   if (windows) {
-    for (const name of ["SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TZ"]) copy(name);
     const systemRoot = environment["SYSTEMROOT"] ?? "C:\\Windows";
     environment["PATH"] = [binDirectory, join(systemRoot, "System32"), systemRoot].join(delimiter);
     // pg_ctl and initdb run their commands through COMSPEC. Without it, pg_ctl runs "CMD", which Windows also looks
     // for in the current directory, so a cmd.exe placed there would run instead. Their commands need cmd.exe anyway.
     environment["COMSPEC"] = join(systemRoot, "System32", "cmd.exe");
   } else {
-    for (const name of ["TMPDIR", "TZ"]) copy(name);
     environment["PATH"] = [binDirectory, "/usr/bin", "/bin"].join(delimiter);
   }
   environment["LC_ALL"] = "C";
   environment["OPENSSL_CONF"] = opensslConfiguration;
+  return environment;
+}
+
+/**
+ * The variables of this process that the operating system needs in every child: on Windows its directories and
+ * temporary directories, elsewhere the temporary directory, and the time zone. The supervisor gets only these, so
+ * that the programs it starts get the same environment as without it.
+ */
+export function hostEnvironment(): Record<string, string> {
+  const environment: Record<string, string> = {};
+  for (const name of windows ? ["SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TZ"] : ["TMPDIR", "TZ"]) {
+    const value = process.env[name];
+    if (value !== undefined && value !== "") environment[name] = value;
+  }
   return environment;
 }
 

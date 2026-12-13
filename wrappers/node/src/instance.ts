@@ -6,20 +6,18 @@
  */
 
 /** The handle of a running instance: its connection details, its databases, and its stop. */
+import { dirname } from "node:path";
 import type { inspect } from "node:util";
-import { type BootstrapClient, runSql } from "./bootstrap.ts";
+import { type BootstrapClient, identityProblem, runSql } from "./bootstrap.ts";
+import { childEnvironment } from "./child.ts";
 import { authenticationMethod, connectionUri, quoteIdentifier } from "./configuration.ts";
 import { StopError } from "./errors.ts";
 import { deleteInstanceDirectory, type InstanceDirectory } from "./instance-directory.ts";
 import type { Installation } from "./installation.ts";
 import { checkName, type LoopbackHost } from "./options.ts";
-import {
-  closeLogOnExit,
-  type ServerExit,
-  type ServerLog,
-  type ServerProcess,
-} from "./server.ts";
+import { closeLogOnExit, type ServerExit, ServerLog, type ServerProcess } from "./server.ts";
 import { describeError, isRecord } from "./util.ts";
+import { adoptWindowsServer } from "./windows-server.ts";
 
 /** A disposable PostgreSQL server that `startPostgres` started. */
 export interface PostgresInstance extends AsyncDisposable {
@@ -79,8 +77,8 @@ export interface ConnectionConfig {
   database: string;
 }
 
-/** What a started instance consists of, handed over by the start sequence. */
-export interface InstanceParts {
+/** What every handle needs: the connection details and the wrapper's own SQL client. */
+export interface InstanceDetails {
   readonly host: LoopbackHost;
   readonly port: number;
   readonly user: string;
@@ -88,11 +86,15 @@ export interface InstanceParts {
   readonly database: string;
   readonly installation: Installation;
   readonly directory: InstanceDirectory;
+  readonly client: BootstrapClient;
+  readonly bootstrapTimeout: number;
+}
+
+/** What a started instance consists of, handed over by the start sequence. */
+export interface InstanceParts extends InstanceDetails {
   readonly server: ServerProcess;
   readonly log: ServerLog;
-  readonly client: BootstrapClient;
   readonly keepDirectory: boolean;
-  readonly bootstrapTimeout: number;
   readonly stopTimeout: number;
 }
 
@@ -104,7 +106,11 @@ const redacted = "[redacted]";
  */
 const inspectCustom = Symbol.for("nodejs.util.inspect.custom");
 
-class Instance implements PostgresInstance {
+/**
+ * What every handle does alike: its connection details, the wrapper's statements, one stop at a time, and the output
+ * without the password. How the stop reaches the server is the subclass's.
+ */
+export abstract class InstanceBase implements PostgresInstance {
   readonly host: LoopbackHost;
   readonly port: number;
   readonly user: string;
@@ -113,34 +119,26 @@ class Instance implements PostgresInstance {
   readonly connectionString: string;
   readonly installation: Installation;
   readonly directory: string;
-  readonly exited: Promise<ServerExit>;
-  readonly #parts: InstanceParts;
-  #state: PostgresInstance["state"] = "ready";
+  abstract readonly exited: Promise<ServerExit>;
+  /** The state that `state` reports, which the subclass's stop moves on. */
+  protected currentState: PostgresInstance["state"] = "ready";
+  readonly #details: InstanceDetails;
   #stopping: Promise<void> | undefined;
-  #serverStopped = false;
 
-  constructor(parts: InstanceParts) {
-    this.#parts = parts;
-    this.host = parts.host;
-    this.port = parts.port;
-    this.user = parts.user;
-    this.password = parts.password;
-    this.database = parts.database;
+  protected constructor(details: InstanceDetails) {
+    this.#details = details;
+    this.host = details.host;
+    this.port = details.port;
+    this.user = details.user;
+    this.password = details.password;
+    this.database = details.database;
     this.connectionString = this.connectionUri();
-    this.installation = parts.installation;
-    this.directory = parts.directory.path;
-    this.exited = parts.server.exit;
-    // The log closes once the server ends, whatever the state: no stop() may follow an end on its own, or one during a
-    // stop that failed or ran out of time, and on Windows the log is read at intervals until it closes. A later stop()
-    // closes it again before it returns, which does no harm.
-    void closeLogOnExit(parts.server, parts.log);
-    void this.exited.then(() => {
-      if (this.#state === "ready") this.#state = "exited";
-    });
+    this.installation = details.installation;
+    this.directory = details.directory.path;
   }
 
   get state(): PostgresInstance["state"] {
-    return this.#state;
+    return this.currentState;
   }
 
   connectionConfig(database: string = this.database): ConnectionConfig {
@@ -157,7 +155,7 @@ class Instance implements PostgresInstance {
       PGPORT: String(this.port),
       PGUSER: this.user,
       PGDATABASE: database,
-      PGPASSFILE: this.#parts.directory.passwordFile,
+      PGPASSFILE: this.#details.directory.passwordFile,
       // The server accepts only this method, so requiring it costs a working connection nothing.
       PGREQUIREAUTH: authenticationMethod,
     };
@@ -188,7 +186,7 @@ class Instance implements PostgresInstance {
   }
 
   stop(): Promise<void> {
-    this.#stopping ??= this.#stop().catch((error: unknown) => {
+    this.#stopping ??= this.stopOnce().catch((error: unknown) => {
       // A later call tries again.
       this.#stopping = undefined;
       throw error;
@@ -200,37 +198,75 @@ class Instance implements PostgresInstance {
     return this.stop();
   }
 
+  /** Stops the server and deletes the directory, as `stop` describes; `stop` makes concurrent calls share one. */
+  protected abstract stopOnce(): Promise<void>;
+
   async #sql(statement: string, purpose: string): Promise<void> {
-    if (this.#state !== "ready") {
-      throw new Error(`Cannot ${purpose}: the server is ${this.#state}.`);
+    if (this.currentState !== "ready") {
+      throw new Error(`Cannot ${purpose}: the server is ${this.currentState}.`);
     }
     try {
-      await runSql(this.#parts.client, statement + ";\n", this.#parts.bootstrapTimeout);
+      await runSql(this.#details.client, statement + ";\n", this.#details.bootstrapTimeout);
     } catch (error) {
       // psql reads the password from the password file; neither the statement nor its errors contain it.
       throw new Error(`Could not ${purpose}: ${describeError(error)}`, { cause: error });
     }
   }
 
-  async #stop(): Promise<void> {
+  /** The handle without its secrets, for `util.inspect`, `console.log` and `JSON.stringify`. */
+  toJSON(): Record<string, unknown> {
+    return {
+      host: this.host,
+      port: this.port,
+      user: this.user,
+      password: redacted,
+      database: this.database,
+      connectionString: connectionUri(this.host, this.port, this.user, redacted, this.database),
+      directory: this.directory,
+      nativeVersion: this.installation.nativeVersion,
+      state: this.currentState,
+    };
+  }
+
+  [inspectCustom](_depth: number, options: object, inspectValue: typeof inspect): string {
+    return `PostgresInstance ${inspectValue(this.toJSON(), options)}`;
+  }
+}
+
+/** The handle of a server that this process runs. */
+class Instance extends InstanceBase {
+  readonly exited: Promise<ServerExit>;
+  readonly #parts: InstanceParts;
+  #serverStopped = false;
+
+  constructor(parts: InstanceParts) {
+    super(parts);
+    this.#parts = parts;
+    this.exited = parts.server.exit;
+    // The log closes once the server ends, whatever the state: no stop() may follow an end on its own, or one during a
+    // stop that failed or ran out of time, and on Windows the log is read at intervals until it closes. A later stop()
+    // closes it again before it returns, which does no harm.
+    void closeLogOnExit(parts.server, parts.log);
+    void this.exited.then(() => {
+      if (this.currentState === "ready") this.currentState = "exited";
+    });
+  }
+
+  protected override async stopOnce(): Promise<void> {
     const { server, log, directory } = this.#parts;
-    if (this.#state === "exited") {
+    if (this.currentState === "exited") {
       const exit = await server.exit;
       await log.close();
-      throw new StopError(
-        `The server had already exited on its own (${describeExit(exit)}); `
-          + `its directory is kept for diagnosis: ${directory.path}`,
-        { directory: directory.path, exit },
-      );
+      throw exitedOnItsOwn(exit, directory.path);
     }
     if (!this.#serverStopped) {
-      this.#state = "stopping";
+      this.currentState = "stopping";
       let exit;
       try {
         exit = await server.stop(this.#parts.stopTimeout);
       } catch (error) {
         // Nothing was sent, so a later stop() tries again, or reports the end if the server ended meanwhile.
-        this.#state = server.exited() ? "exited" : "ready";
+        this.currentState = server.exited() ? "exited" : "ready";
         throw new StopError(`${describeError(error)} Its directory is kept: ${directory.path}`, {
           directory: directory.path,
         }, { cause: error });
@@ -245,7 +281,7 @@ class Instance implements PostgresInstance {
       }
       await log.close();
       if (exit.code !== 0) {
-        this.#state = "exited";
+        this.currentState = "exited";
         throw new StopError(
           `The server stopped with ${
             describeExit(exit)
@@ -255,43 +291,71 @@ class Instance implements PostgresInstance {
       }
       this.#serverStopped = true;
     }
-    if (!this.#parts.keepDirectory) {
-      try {
-        await deleteInstanceDirectory(directory);
-      } catch (error) {
-        throw new StopError(
-          `The server stopped, but its directory could not be deleted: ${describeError(error)}`,
-          { directory: directory.path, exit: await server.exit },
-          { cause: error },
-        );
-      }
-    }
-    this.#state = "stopped";
-  }
-
-  /** The handle without its secrets, for `util.inspect`, `console.log` and `JSON.stringify`. */
-  toJSON(): Record<string, unknown> {
-    return {
-      host: this.host,
-      port: this.port,
-      user: this.user,
-      password: redacted,
-      database: this.database,
-      connectionString: connectionUri(this.host, this.port, this.user, redacted, this.database),
-      directory: this.directory,
-      nativeVersion: this.installation.nativeVersion,
-      state: this.#state,
-    };
-  }
-
-  [inspectCustom](_depth: number, options: object, inspectValue: typeof inspect): string {
-    return `PostgresInstance ${inspectValue(this.toJSON(), options)}`;
+    if (!this.#parts.keepDirectory) await deleteStoppedDirectory(directory, await server.exit);
+    this.currentState = "stopped";
   }
 }
 
+const parts = new WeakMap<PostgresInstance, InstanceParts>();
+
 /** Creates the handle of an instance that the start sequence has proven ready. */
-export function createInstance(parts: InstanceParts): PostgresInstance {
-  return new Instance(parts);
+export function createInstance(started: InstanceParts): PostgresInstance {
+  const instance = new Instance(started);
+  parts.set(instance, started);
+  return instance;
+}
+
+/**
+ * The handle of a Windows server that runs already but that this process did not start: one whose supervisor has
+ * ended, or one that a failed start's cleanup released. It stops the server as it would stop its own, through
+ * `adoptWindowsServer`. Its log follows `server.log` without passing the lines on: they went to `onLog` before.
+ */
+export function adoptInstance(
+  details: InstanceDetails,
+  stop: { readonly keepDirectory: boolean; readonly stopTimeout: number },
+): PostgresInstance {
+  const { directory, client } = details;
+  const { pg_ctl: pgCtl } = details.installation.executables;
+  const log = new ServerLog(directory.serverLog, undefined, { follow: true });
+  const server = adoptWindowsServer({
+    pgCtl,
+    dataDirectory: directory.data,
+    environment: childEnvironment(dirname(pgCtl), directory.opensslConfiguration),
+    log,
+    confirmIdentity: timeout => identityProblem(client, directory.data, timeout),
+  });
+  return createInstance({ ...details, server, log, ...stop });
+}
+
+/** The parts of a handle that `createInstance` made in this process, for the supervisor, which reports them. */
+export function instanceParts(instance: PostgresInstance): InstanceParts | undefined {
+  return parts.get(instance);
+}
+
+/** Deletes the directory of a server that has stopped; a stop() that fails here can be tried again. */
+export async function deleteStoppedDirectory(
+  directory: InstanceDirectory,
+  exit: ServerExit,
+): Promise<void> {
+  try {
+    await deleteInstanceDirectory(directory);
+  } catch (error) {
+    throw new StopError(
+      `The server stopped, but its directory could not be deleted: ${describeError(error)}`,
+      { directory: directory.path, exit },
+      { cause: error },
+    );
+  }
+}
+
+/** The error of a `stop()` after the server had ended on its own, which keeps the directory. */
+export function exitedOnItsOwn(exit: ServerExit, directory: string): StopError {
+  return new StopError(
+    `The server had already exited on its own (${
+      describeExit(exit)
+    }); its directory is kept for diagnosis: ${directory}`,
+    { directory, exit },
+  );
 }
 
 /** Describes how a process exited, for error messages. On Windows the wrapper learns no exit status of the server. */

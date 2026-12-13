@@ -15,7 +15,13 @@ import { randomInt } from "node:crypto";
 import { appendFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { type BootstrapClient, bootstrapClient, runSql, SqlError } from "./bootstrap.ts";
+import {
+  type BootstrapClient,
+  bootstrapClient,
+  identityProblem,
+  runSql,
+  SqlError,
+} from "./bootstrap.ts";
 import { childEnvironment, run } from "./child.ts";
 import {
   authenticationMethod,
@@ -27,7 +33,7 @@ import {
   quoteIdentifier,
   wrapperConfiguration,
 } from "./configuration.ts";
-import { StartError, type StartPhase } from "./errors.ts";
+import { cleanupFailed, StartError, type StartPhase } from "./errors.ts";
 import {
   createInstanceDirectory,
   deleteInstanceDirectory,
@@ -46,8 +52,9 @@ import {
   spawnServer,
 } from "./server.ts";
 import { cutMarker, describeError } from "./util.ts";
+import { startSupervised } from "./supervised.ts";
 import { startWindowsServer } from "./windows-server.ts";
-import { ansiCodePage, fromAnsiBytes, sameWindowsPath, windowsPathProblem } from "./windows.ts";
+import { ansiCodePage, windowsPathProblem } from "./windows.ts";
 
 const windows = process.platform === "win32";
 
@@ -64,10 +71,30 @@ const portAttempts = 4;
 export interface StartHooks {
   /** The port of the first attempt when the caller chose none, instead of a random one. */
   readonly firstPort?: number | undefined;
-  /** Runs when the server is ready and its identity confirmed, before the bootstrap phase; the start waits for it. */
+  /**
+   * Runs when the server is ready and its identity confirmed, before the bootstrap phase; the start waits for it. Not
+   * with `supervise`, whose start runs in another process.
+   */
   readonly beforeBootstrap?:
     | ((context: { directory: string; serverExit: Promise<ServerExit> }) => Promise<void>)
     | undefined;
+  /**
+   * Receives what a failed start leaves when its cleanup sent the server no stop signal and released it, which happens
+   * on Windows only: the supervisor, which has time, takes the server over and stops it once it can.
+   */
+  readonly released?: ((leftover: Leftover) => void) | undefined;
+  /**
+   * Receives the instance directory once the start has created it: the supervisor reports it, so that the caller can
+   * name it should the supervisor end before the start does.
+   */
+  readonly created?: ((directory: InstanceDirectory) => void) | undefined;
+}
+
+/** A server that a failed start released, with what it takes to reach it. */
+export interface Leftover {
+  readonly directory: InstanceDirectory;
+  readonly port: number;
+  readonly client: BootstrapClient;
 }
 
 /** Starts one disposable instance and resolves once it answers an authenticated query. */
@@ -80,7 +107,14 @@ export async function startWithHooks(
   options: StartOptions | undefined,
   hooks: StartHooks,
 ): Promise<PostgresInstance> {
-  const config = startConfig(options);
+  return startFromConfig(startConfig(options), hooks);
+}
+
+/** The start with checked options; the supervisor's, which gets them over its IPC channel, too. */
+export async function startFromConfig(
+  config: StartConfig,
+  hooks: StartHooks,
+): Promise<PostgresInstance> {
   config.signal?.throwIfAborted();
   // An Installation object proves nothing about the directory now; the start checks it again from its root. An
   // abort in the meantime wins over a failure to open it, as in every later step.
@@ -89,7 +123,14 @@ export async function startWithHooks(
     throw error;
   });
   config.signal?.throwIfAborted();
-  if (windows) return new StartSequence(config, installation, hooks).run();
+  // In the caller's process also under supervision, so that a start that cannot succeed starts no supervisor.
+  if (!windows) checkPosixPreconditions(installation);
+  if (config.supervise) return startSupervised(config, installation, hooks.firstPort);
+  return new StartSequence(config, installation, hooks).run();
+}
+
+/** What PostgreSQL needs on Linux and macOS before anything is created. */
+function checkPosixPreconditions(installation: Installation): void {
   if (process.getuid?.() === 0) {
     throw new StartError(
       "PostgreSQL refuses to run as root. Start it as an unprivileged user.",
@@ -106,7 +147,6 @@ export async function startWithHooks(
       { phase: "preflight" },
     );
   }
-  return new StartSequence(config, installation, hooks).run();
 }
 
 /** Starts an instance, runs `use`, always stops the instance, and returns `use`'s result. */
@@ -176,6 +216,8 @@ class StartSequence {
   /** `postmaster.pid` of the current server has reported "ready". */
   #serverReady = false;
   #port = 0;
+  /** The client of the current port. */
+  #client: BootstrapClient | undefined;
   /** Set when processes that the wrapper cannot end may still use the directory. */
   #preserve = false;
   readonly #hooks: StartHooks;
@@ -198,6 +240,7 @@ class StartSequence {
     const config = this.#config;
     const directory = await createInstanceDirectory(config.directory);
     this.#directory = directory;
+    this.#hooks.created?.(directory);
     if (windows) await this.#checkWindowsPaths(directory);
     this.#environment = childEnvironment(
       dirname(this.#installation.executables.postgres),
@@ -364,6 +407,7 @@ class StartSequence {
         user: config.user,
         passwordFile: directory.passwordFile,
       });
+      this.#client = client;
       // An abort during the file writes above must not start a server: on Windows, the start's cleanup could stop it
       // only once it is ready and its identity confirmed, which may take longer than the stop's first step.
       this.#checkAbort();
@@ -376,7 +420,7 @@ class StartSequence {
           log,
           // A stop must still confirm the identity after the start was aborted, so it ignores the abort signal, and
           // after the start ran out of time, so its deadline is the stop's.
-          confirmIdentity: timeout => this.#identityProblem(client, directory, timeout),
+          confirmIdentity: timeout => identityProblem(client, directory.data, timeout),
         })
         : spawnServer(
           this.#installation.executables.postgres,
@@ -436,7 +480,7 @@ class StartSequence {
       if (status !== undefined && server.ownsPid(status.pid) && status.status === "ready") {
         this.#phase = "ready";
         this.#serverReady = true;
-        const problem = await this.#identityProblem(client, directory,
+        const problem = await identityProblem(client, directory.data,
           Math.min(remaining, config.timeouts.bootstrap), config.signal);
         this.#checkAbort();
         if (problem === undefined) return "ready";
@@ -448,42 +492,6 @@ class StartSequence {
         this.#checkAbort();
       }
     }
-  }
-
-  /**
-   * The identity check: `undefined` when the server on the port is this instance's, otherwise why not. A server that
-   * is not ours fails the login or reports another data directory.
-   */
-  async #identityProblem(
-    client: BootstrapClient,
-    directory: InstanceDirectory,
-    timeout: number,
-    signal?: AbortSignal,
-  ): Promise<string | undefined> {
-    let bytes: Buffer;
-    try {
-      // With SQL_ASCII as the client encoding, the server sends the setting's bytes as it keeps them, whatever the
-      // cluster's encoding, and hex keeps psql from dropping bytes that are no valid UTF-8.
-      bytes = Buffer.from(
-        (await runSql(client,
-          "SET client_encoding = 'SQL_ASCII';\n"
-            + "SELECT encode(textsend(current_setting('data_directory')), 'hex');\n", timeout,
-          signal)).trim(),
-        "hex",
-      );
-    } catch (error) {
-      return error instanceof SqlError ? error.message : describeError(error);
-    }
-    // The server keeps the directory in the bytes in which it received it: on Windows those of the ANSI code page.
-    const reported = windows
-      ? fromAnsiBytes(bytes, await ansiCodePage())
-      : new TextDecoder().decode(bytes);
-    const same = windows
-      ? sameWindowsPath(reported, directory.data)
-      : bytes.equals(Buffer.from(directory.data));
-    return same
-      ? undefined
-      : `the server on port ${this.#port} reports the data directory ${reported}`;
   }
 
   #checkAbort(): void {
@@ -525,6 +533,13 @@ class StartSequence {
           } catch (problem) {
             // Nothing was sent, and the server may write to its log until it ends.
             if (this.#log !== undefined) void closeLogOnExit(server, this.#log);
+            if (this.#directory !== undefined && this.#client !== undefined) {
+              this.#hooks.released?.({
+                directory: this.#directory,
+                port: this.#port,
+                client: this.#client,
+              });
+            }
             throw new Error(
               `${describeError(problem)} Its directory is kept: ${
                 this.#directory?.path ?? "unknown"
@@ -596,7 +611,6 @@ class StartSequence {
         { cause: failure === undefined ? error : failure.cause },
       );
     if (cleanupError === undefined) return original;
-    return new AggregateError([original, cleanupError],
-      `Starting PostgreSQL failed, and cleaning up failed too: ${describeError(cleanupError)}`);
+    return cleanupFailed(original, cleanupError);
   }
 }

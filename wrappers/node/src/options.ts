@@ -76,6 +76,23 @@ export interface StartOptions {
    * line is replaced with `[hidden]`, so no line contains the password. Errors thrown by the callback are ignored.
    */
   readonly onLog?: ((line: string, source: "initdb" | "server") => void) | undefined;
+  /**
+   * Runs the server under a supervisor: a Node process of its own that starts the server, and stops it and deletes the
+   * instance directory once this process ends without `stop()`, also when it is killed or ended by Ctrl+C, which never
+   * reaches the server. The supervisor never keeps this process alive, and only the start and `stop()` do, so a script
+   * that waits for Ctrl+C must keep its process alive itself, for example with a timer: a signal listener does not. The
+   * output lines reach `onLog` from the supervisor. On Windows it also goes on trying to stop a server that a failed
+   * start's cleanup had to leave running, and deletes its directory once it has stopped it. If it cannot stop the
+   * server or delete its directory after a few attempts, for example on Windows while other programs hold every
+   * connection, it leaves them behind. Should the supervisor itself be killed, `stop()` still works on Windows, and
+   * everywhere for a server whose end the supervisor reported first. On Linux and macOS a server that may still run
+   * makes it reject with a `StopError` that names the server's process ID, because the wrapper never signals a process
+   * ID that it read from a file, and `exited` then settles no more. On Windows a postmaster that was killed or crashed
+   * as well leaves its `postmaster.pid` behind, so `stop()` rejects and `exited` settles no more. Once the supervisor
+   * has ended, `onLog` gets no further lines. Killing this process and the supervisor together leaves the server and
+   * its directory behind. Default `false`.
+   */
+  readonly supervise?: boolean | undefined;
 }
 
 export interface LocaleOptions {
@@ -98,7 +115,8 @@ export interface StartTimeouts {
    * Starting the server until it answers, for every port it tries together. Default 30000. On Windows the cleanup of a
    * failed start waits as long again, and at least one stop step, for a server that is not ready yet: only a ready
    * server can confirm its identity, which the stop needs. A server that is not ready then, or whose identity the
-   * cleanup cannot confirm, is left running, and the error names it.
+   * cleanup cannot confirm, is left running, and the error names it; with `supervise`, the supervisor goes on trying to
+   * stop it.
    */
   readonly startup?: number | undefined;
   /** Each SQL statement that the wrapper runs, such as creating the database. Default 10000. */
@@ -136,6 +154,7 @@ export interface StartConfig {
   };
   readonly signal: AbortSignal | undefined;
   readonly onLog: ((line: string, source: "initdb" | "server") => void) | undefined;
+  readonly supervise: boolean;
 }
 
 const optionNames: ReadonlySet<string> = new Set([
@@ -152,6 +171,7 @@ const optionNames: ReadonlySet<string> = new Set([
   "timeouts",
   "signal",
   "onLog",
+  "supervise",
 ]);
 const localeNames: ReadonlySet<string> = new Set([
   "encoding",
@@ -197,6 +217,7 @@ export function startConfig(given: unknown): StartConfig {
     locale,
     directory: resolve(textOption(options["directory"], "directory") ?? tmpdir()),
     keepDirectory: booleanOption(options["keepDirectory"], "keepDirectory") ?? false,
+    supervise: booleanOption(options["supervise"], "supervise") ?? false,
     timeouts,
     signal,
     // An error thrown by the caller's callback must break neither the start nor the server's log.
@@ -264,6 +285,14 @@ function localeOption(value: unknown): StartConfig["locale"] {
   };
 }
 
+/** The deadlines that apply where the caller gives none. */
+export const defaultTimeouts = {
+  initdb: 60_000,
+  startup: 30_000,
+  bootstrap: 10_000,
+  stop: 10_000,
+} as const;
+
 function timeoutsOption(value: unknown): StartConfig["timeouts"] {
   if (value !== undefined && !isRecord(value)) throw new TypeError("timeouts must be an object.");
   const timeouts = value ?? {};
@@ -279,10 +308,10 @@ function timeoutsOption(value: unknown): StartConfig["timeouts"] {
     return given;
   };
   return {
-    initdb: milliseconds("initdb", 60_000),
-    startup: milliseconds("startup", 30_000),
-    bootstrap: milliseconds("bootstrap", 10_000),
-    stop: milliseconds("stop", 10_000),
+    initdb: milliseconds("initdb", defaultTimeouts.initdb),
+    startup: milliseconds("startup", defaultTimeouts.startup),
+    bootstrap: milliseconds("bootstrap", defaultTimeouts.bootstrap),
+    stop: milliseconds("stop", defaultTimeouts.stop),
   };
 }
 

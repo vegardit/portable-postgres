@@ -18,19 +18,17 @@ import {
   cp,
   lstat,
   mkdir,
-  mkdtemp,
   readdir,
   readFile,
-  realpath,
   rm,
   stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
 import { createServer } from "node:net";
-import { tmpdir, userInfo } from "node:os";
+import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, test as nodeTest, type TestFn, type TestOptions } from "node:test";
+import { describe } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { inspect } from "node:util";
 import { childEnvironment, run } from "../src/child.ts";
@@ -44,48 +42,17 @@ import { readPostmasterStatus, ServerLog } from "../src/server.ts";
 import { hideInitdbPassword, startPostgres, startWithHooks, withPostgres } from "../src/start.ts";
 import { startWindowsServer } from "../src/windows-server.ts";
 import { ansiCodePage, unchangedInCodePage } from "../src/windows.ts";
+import {
+  installation,
+  parentDirectory,
+  pgCtl,
+  query,
+  shutDownImmediately,
+  skip,
+  test,
+} from "./real-server.ts";
 
-const installation = process.env["PORTABLE_POSTGRES_TEST_INSTALLATION"];
 const windows = process.platform === "win32";
-const skip = installation === undefined
-  ? "PORTABLE_POSTGRES_TEST_INSTALLATION is not set"
-  : process.getuid?.() === 0
-    ? "PostgreSQL refuses to run as root"
-    : false;
-
-/**
- * A case with a time limit far above its usual duration on a slow runner, so that a hang fails the case instead of
- * blocking the run. The test script's `--test-force-exit` then ends the process that a hung server keeps alive.
- */
-function test(name: string, ...rest: [TestFn] | [TestOptions, TestFn]): void {
-  const [options, fn] = rest.length === 1 ? [{}, rest[0]] : rest;
-  void nodeTest(name, { timeout: 10 * 60_000, ...options }, fn);
-}
-
-/** Runs SQL through the installation's psql with nothing but the handle's client environment. */
-async function query(instance: PostgresInstance, sql: string, database?: string): Promise<string> {
-  const psql = instance.installation.executables.psql;
-  const result = await run(psql, [
-    "--no-psqlrc",
-    "--no-align",
-    "--tuples-only",
-    "--set=ON_ERROR_STOP=1",
-  ], {
-    environment: { PATH: dirname(psql), LC_ALL: "C", ...instance.clientEnvironment(database) },
-    input: sql,
-    timeout: 30_000,
-  });
-  assert.equal(result.code, 0, result.output);
-  return result.stdout.trim();
-}
-
-/**
- * A new parent directory for one test, so that the test can check what is left in it. Resolved, because macOS keeps
- * the temporary directory behind a symlink and the wrapper reports resolved paths.
- */
-async function parentDirectory(): Promise<string> {
-  return realpath(await mkdtemp(join(tmpdir(), "portable-postgres-test-")));
-}
 
 async function start(options: StartOptions = {}): Promise<PostgresInstance> {
   return startPostgres({ installation, ...options });
@@ -117,20 +84,6 @@ async function waitForSession(instance: PostgresInstance, prefix: string): Promi
   }
 }
 
-/**
- * An immediate shutdown of the server in the instance directory, which its handle did not ask for. Unlike SIGKILL, it
- * removes the server's System V shared memory, which a killed server leaves behind in the kernel. On Windows,
- * process.kill would write a crash dump for SIGQUIT, so pg_ctl sends it.
- */
-async function shutDownImmediately(directory: string): Promise<void> {
-  if (windows) {
-    await pgCtl(directory, "stop", "-m", "immediate", "-w");
-    return;
-  }
-  const pidFile = await readFile(join(directory, "data", "postmaster.pid"), "utf8");
-  process.kill(Number(pidFile.split("\n")[0]), "SIGQUIT");
-}
-
 /** Waits until the server in the instance directory, which no handle controls, is ready, then stops it. */
 async function endStartedServer(directory: string): Promise<void> {
   const deadline = Date.now() + 60_000;
@@ -139,16 +92,6 @@ async function endStartedServer(directory: string): Promise<void> {
     await delay(100);
   }
   await pgCtl(directory, "stop", "-m", "fast", "-w");
-}
-
-/** Runs the installation's `pg_ctl` on the data directory of an instance, as something other than its handle would. */
-async function pgCtl(directory: string, ...args: string[]): Promise<void> {
-  const { pg_ctl: program } = (await openInstallation(installation ?? "")).executables;
-  const result = await run(program, ["-D", join(directory, "data"), ...args], {
-    environment: childEnvironment(dirname(program), join(directory, "openssl.cnf")),
-    timeout: 30_000,
-  });
-  assert.equal(result.code, 0, result.output);
 }
 
 async function mode(path: string): Promise<number> {

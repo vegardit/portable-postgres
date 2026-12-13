@@ -39,6 +39,14 @@
  *   the identity again nor fails because a further `pg_ctl stop` cannot be started, but waits for the end. After the
  *   immediate signal, a later `stop()` sends nothing more and only waits.
  * - `pg_ctl`'s own output is in the log before the end is reported: the pipe carries it and ends after it.
+ *
+ * The control can also take over a server that runs already but whose `pg_ctl start` another process ran, such as a
+ * supervisor that has ended (`adoptWindowsServer`). No pipe reports that server's end, so its end, and that of every
+ * one of its processes, is the removal of `postmaster.pid`, which the postmaster makes when it exits, after its
+ * other processes. A postmaster that was killed or crashed leaves the file, so its end is never reported, and a stop
+ * fails, because the identity query fails while the file remains. For the same reason only the stop() that sent the
+ * first signal sends any: a later one only waits, since its signal could reach a process that reuses the ID of a
+ * postmaster that crashed meanwhile.
  */
 import { spawn } from "node:child_process";
 import type { Readable } from "node:stream";
@@ -95,6 +103,9 @@ export function pgCtlProcesses(
 /** How often a stop looks at `postmaster.pid` while a start may still bring the server up. */
 const startPollInterval = 50;
 
+/** How often the control of a server that it took over looks whether `postmaster.pid` is gone. */
+const adoptedPollInterval = 100;
+
 /**
  * How long a `pg_ctl` command that only sends a signal, or reports the status, may take. Not bounded by the stop's
  * step: `pg_ctl` waits up to a second for the server's signal pipe, and starting it takes time of its own, so a short
@@ -115,15 +126,10 @@ const endGrace = 1000;
  */
 const abnormalShutdownLine = /LOG:\s+abnormal database system shutdown$/;
 
-/**
- * Starts the server on Windows: `pg_ctl start -W -D <data> -l <server.log> -o "<invariants>"`. `pg_ctl` runs the server
- * through `cmd.exe`, so `invariants` carries only the wrapper's own settings and the paths contain no `%`. With `-W`,
- * `pg_ctl` returns at once: the start sequence waits for the server itself, and the server's end is the pipe's.
- */
-export function startWindowsServer(options: {
+/** What the control of a Windows server needs. */
+export interface WindowsServerOptions {
   readonly pgCtl: string;
   readonly dataDirectory: string;
-  readonly invariants: readonly string[];
   readonly environment: Readonly<Record<string, string>>;
   /** Follows the `server.log` that the server writes. */
   readonly log: ServerLog;
@@ -134,8 +140,16 @@ export function startWindowsServer(options: {
   readonly confirmIdentity: (timeout: number) => Promise<string | undefined>;
   /** Runs `pg_ctl`; the one at `pgCtl` by default. */
   readonly processes?: PgCtlProcesses | undefined;
-}): ServerProcess {
-  const { dataDirectory, log } = options;
+}
+
+/**
+ * Starts the server on Windows: `pg_ctl start -W -D <data> -l <server.log> -o "<invariants>"`. `pg_ctl` runs the server
+ * through `cmd.exe`, so `invariants` carries only the wrapper's own settings and the paths contain no `%`. With `-W`,
+ * `pg_ctl` returns at once: the start sequence waits for the server itself, and the server's end is the pipe's.
+ */
+export function startWindowsServer(
+  options: WindowsServerOptions & { readonly invariants: readonly string[] },
+): ServerProcess {
   const processes = options.processes ?? pgCtlProcesses(options.pgCtl, options.environment);
   // pg_ctl's errors, and those of the cmd.exe that it runs, can come before the server writes its log, so they go to
   // the log's tail, which a failed start's error carries, and to onLog; not to server.log, which cmd.exe opens for the
@@ -144,13 +158,32 @@ export function startWindowsServer(options: {
     "start",
     "-W",
     "-D",
-    dataDirectory,
+    options.dataDirectory,
     "-l",
-    log.path,
+    options.log.path,
     "-o",
     options.invariants.join(" "),
   ]);
-  const errors = pgCtl.stderr ?? undefined;
+  return controlWindowsServer(options, processes, pgCtl);
+}
+
+/**
+ * Takes over a server that runs already in `dataDirectory`, whose `pg_ctl start` another process ran; see the module's
+ * description for how its end is found.
+ */
+export function adoptWindowsServer(options: WindowsServerOptions): ServerProcess {
+  return controlWindowsServer(options,
+    options.processes ?? pgCtlProcesses(options.pgCtl, options.environment), undefined);
+}
+
+/** The control of a server that `pgCtl` started, or one that it took over without the pipe when `pgCtl` is missing. */
+function controlWindowsServer(
+  options: WindowsServerOptions,
+  processes: PgCtlProcesses,
+  pgCtl: PgCtlStart | undefined,
+): ServerProcess {
+  const { dataDirectory, log } = options;
+  const errors = pgCtl?.stderr ?? undefined;
   let portTaken = false;
   /** The server logged that a crash interrupted its shutdown; it then exits with code 1. */
   let abnormalShutdown = false;
@@ -185,6 +218,23 @@ export function startWindowsServer(options: {
     if (reportsTakenPort(line)) portTaken = true;
     if (abnormalShutdownLine.test(line)) abnormalShutdown = true;
   });
+  /**
+   * Every process of the server has ended: the end is exit code 0 when one of the wrapper's own `pg_ctl stop` commands
+   * sent its signal and the server removed `postmaster.pid` without announcing an abnormal shutdown.
+   */
+  const processesGone = (): void => {
+    processesEnded = true;
+    void (async () => {
+      const own = await ownShutdown;
+      // The server writes server.log itself, so the line that announces an abnormal shutdown is read only now.
+      await log.refresh();
+      await end(
+        own && !abnormalShutdown && await readPostmasterFile(dataDirectory) === "missing"
+          ? 0
+          : null,
+      );
+    })();
+  };
   if (errors !== undefined) {
     // The log's listener comes first, so pg_ctl's last line is in the log before the end is decided.
     log.attach(errors, () => {});
@@ -195,21 +245,26 @@ export function startWindowsServer(options: {
     });
     errors.once("close", () => {
       // After a release the close ends no process, and the stop decides the end.
-      if (released) return;
-      processesEnded = true;
-      void (async () => {
-        const own = await ownShutdown;
-        // The server writes server.log itself, so the line that announces an abnormal shutdown is read only now.
-        await log.refresh();
-        await end(
-          own && !abnormalShutdown && await readPostmasterFile(dataDirectory) === "missing"
-            ? 0
-            : null,
-        );
-      })();
+      if (!released) processesGone();
     });
   }
-  pgCtl.on("error", error => {
+  // Without the pipe, the removal of postmaster.pid is the end. The timer keeps nothing alive: a stop that awaits the
+  // end keeps Node alive with its own.
+  let polling = false;
+  const poller = pgCtl === undefined
+    ? setInterval(() => {
+      if (polling || processesEnded || released) return;
+      polling = true;
+      void readPostmasterFile(dataDirectory).then(file => {
+        polling = false;
+        if (file === "missing" && !processesEnded && !released) processesGone();
+      }, () => {
+        polling = false;
+      });
+    }, adoptedPollInterval).unref()
+    : undefined;
+  void exit.then(() => clearInterval(poller));
+  pgCtl?.on("error", error => {
     // After a successful spawn, "error" ends nothing; only a failed spawn has no process ID.
     if (pgCtl.pid !== undefined) return;
     spawnError = error;
@@ -222,8 +277,12 @@ export function startWindowsServer(options: {
    * The postmaster's end without the pipe: it removes `postmaster.pid` when it exits, after all its children have
    * ended. `pg_ctl status` would only read the same file.
    */
-  const postmasterEnded = async (): Promise<boolean> =>
-    await readPostmasterFile(dataDirectory) === "missing";
+  const postmasterEnded = async (): Promise<boolean> => {
+    const gone = await readPostmasterFile(dataDirectory) === "missing";
+    // Without the pipe, the removal is the end of every process, and the stop need not wait for the next poll.
+    if (gone && pgCtl === undefined && !processesEnded && !released) processesGone();
+    return gone;
+  };
 
   /**
    * Gives up on a server that the wrapper cannot stop: nothing counts as ended, but the wrapper closes its end of the
@@ -232,6 +291,7 @@ export function startWindowsServer(options: {
    */
   const release = (): void => {
     released = true;
+    clearInterval(poller);
     errors?.destroy();
     void log.close();
   };
@@ -239,6 +299,7 @@ export function startWindowsServer(options: {
   /** Ends with an unknown exit status a server whose end no pipe reports, and releases it. */
   const releaseEnded = async (): Promise<ServerExit> => {
     released = true;
+    clearInterval(poller);
     await end(null);
     errors?.destroy();
     return exit;
@@ -296,6 +357,9 @@ export function startWindowsServer(options: {
         );
       }
     }
+    // A server taken over without the pipe gets signals from one stop() only: a crash after them leaves postmaster.pid
+    // behind unnoticed, so a later stop() could signal a process that reuses the postmaster's ID, and only waits.
+    const signals = pgCtl !== undefined || !await ownShutdown;
     /** Why the last pg_ctl stop sent nothing. */
     let failure = "";
     for (const mode of ["fast", "immediate"]) {
@@ -303,7 +367,7 @@ export function startWindowsServer(options: {
       // After the immediate signal the steps only wait: PostgreSQL ignores another one and kills the processes that
       // remain after a few seconds itself (postmaster.c), and pg_ctl finds the postmaster through postmaster.pid, so a
       // signal that a much later stop() sent could reach a process that reuses the postmaster's ID after a crash.
-      if (!immediateSent) {
+      if (!immediateSent && signals) {
         // -W: pg_ctl only sends the signal, and the step waits for the pipe's end.
         const sent = processes.run(["stop", "-D", dataDirectory, "-m", mode, "-W"], commandTimeout);
         const earlier = ownShutdown;

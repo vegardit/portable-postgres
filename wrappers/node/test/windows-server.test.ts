@@ -18,7 +18,12 @@ import { PassThrough } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { type ServerExit, ServerLog, type ServerProcess } from "../src/server.ts";
-import { type PgCtlStart, startWindowsServer } from "../src/windows-server.ts";
+import {
+  adoptWindowsServer,
+  type PgCtlStart,
+  startWindowsServer,
+  type WindowsServerOptions,
+} from "../src/windows-server.ts";
 import { test } from "./windows-only.ts";
 
 /** A process ID that no process has: no multiple of 4, as Windows' are. */
@@ -70,6 +75,8 @@ async function withScenario(
     readonly started?: (pgCtl: FakeStart) => void;
     /** Each read of the followed `server.log` first waits this many milliseconds. */
     readonly slowLog?: number;
+    /** The control takes over a ready server that another process started, without `pg_ctl`'s pipe. */
+    readonly adopt?: boolean;
   },
   body: (scenario: Scenario) => Promise<void>,
 ): Promise<void> {
@@ -106,10 +113,10 @@ async function withScenario(
       if (!pgCtl.stderr.destroyed) pgCtl.stderr.end();
     },
   };
-  const server = startWindowsServer({
+  if (options.adopt === true) await scenario.writePidFile(pidFile(process.pid, "ready"));
+  const control: WindowsServerOptions = {
     pgCtl: "pg_ctl",
     dataDirectory: data,
-    invariants: [],
     environment: {},
     log,
     confirmIdentity: options.confirmIdentity ?? (() => Promise.resolve(undefined)),
@@ -125,7 +132,10 @@ async function withScenario(
         return stop(mode, scenario).then(code => ({ code, output: "" }));
       },
     },
-  });
+  };
+  const server = options.adopt === true
+    ? adoptWindowsServer(control)
+    : startWindowsServer({ ...control, invariants: [] });
   try {
     await body(scenario);
   } finally {
@@ -625,4 +635,56 @@ test("keeps Node alive while a server process holds the pipe, and lets it exit a
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("stops a server that it took over without its pipe, with exit code 0 once postmaster.pid is gone", async () => {
+  await withScenario({ adopt: true }, async scenario => {
+    assert.deepEqual(await scenario.server.stop(1000), { code: 0, signal: null });
+    assert.deepEqual(scenario.commands, ["stop -m fast"]);
+  });
+});
+
+test("reports the end of a server that it took over when postmaster.pid goes, with an unknown status", async () => {
+  await withScenario({ adopt: true }, async scenario => {
+    await delay(300);
+    assert.ok(!scenario.server.exited());
+    await scenario.removePidFile();
+    assert.deepEqual(await ended(scenario.server), unknown);
+    assert.ok(scenario.server.processesEnded());
+  });
+});
+
+test("sends nothing to a server that it took over while it cannot confirm the identity", async () => {
+  await withScenario({
+    adopt: true,
+    confirmIdentity: () => Promise.resolve("password authentication failed"),
+  }, async scenario => {
+    await assert.rejects(scenario.server.stop(300),
+      /could not confirm that the server on its port is its own: password authentication failed/);
+    assert.deepEqual(scenario.commands, []);
+    assert.ok(!scenario.server.exited());
+  });
+});
+
+test(
+  "ends a server that it took over once a stop sees postmaster.pid gone, also within a step shorter than its polling",
+  async () => {
+    await withScenario({ adopt: true }, async scenario => {
+      assert.deepEqual(await scenario.server.stop(10), { code: 0, signal: null });
+    });
+  },
+);
+
+test("only waits in a later stop of a server that it took over and already signalled", async () => {
+  // The postmaster crashed after the fast signal and left postmaster.pid behind, so pg_ctl found no process for the
+  // immediate one.
+  await withScenario({
+    adopt: true,
+    stop: mode => Promise.resolve(mode === "fast" ? 0 : 1),
+  }, async scenario => {
+    assert.equal(await scenario.server.stop(50), undefined);
+    assert.deepEqual(scenario.commands, ["stop -m fast", "stop -m immediate"]);
+    assert.equal(await scenario.server.stop(50), undefined);
+    assert.deepEqual(scenario.commands, ["stop -m fast", "stop -m immediate"]);
+  });
 });

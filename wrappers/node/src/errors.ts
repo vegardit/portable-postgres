@@ -7,6 +7,7 @@
 
 /** Typed errors of the public API. Invalid arguments are reported as `TypeError` instead. */
 import type { ServerExit } from "./server.ts";
+import { describeError } from "./util.ts";
 
 /** How many problems an error message lists; the error's `problems` keeps all of them. */
 const maxListedProblems = 5;
@@ -132,4 +133,12 @@ export class StopError extends Error {
     this.directory = details.directory;
     this.exit = details.exit;
   }
+}
+
+/** The error of a start whose cleanup failed too: the start's own error first, then the cleanup's, which names what is left. */
+export function cleanupFailed(original: unknown, cleanupError: unknown): AggregateError {
+  return new AggregateError([original, cleanupError],
+    `Starting PostgreSQL failed, and cleaning up failed too: ${describeError(cleanupError)}`, {
+    cause: cleanupError,
+  });
 }
