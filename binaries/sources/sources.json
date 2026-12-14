@@ -161,9 +161,9 @@
   },
   {
     "id": "timescaledb",
-    "version": "2.32.2",
-    "url": "https://codeload.github.com/timescale/timescaledb/tar.gz/refs/tags/2.32.2",
-    "sha256": "b103fd7fca14641f4aae1aa26b65497c78c56e1167f769b4d82e73137cc9cb52",
+    "version": "2.32.3",
+    "url": "https://codeload.github.com/timescale/timescaledb/tar.gz/refs/tags/2.32.3",
+    "sha256": "9d76587f2968165ba5971dca5d622bb318dbea98daf765afb18787f82cbea1f5",
     "upstream": {
       "type": "github",
       "repository": "timescale/timescaledb",
