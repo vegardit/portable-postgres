@@ -8,13 +8,15 @@
 /**
  * Starts and stops real servers from the extracted release archive that `PORTABLE_POSTGRES_TEST_INSTALLATION` names,
  * on Linux and macOS, as an unprivileged user. The tests talk to the servers through the installation's `psql` and
- * the handle's `clientEnvironment()`.
+ * the handle's `clientEnvironment()`. Starts that fail before they create anything use a synthetic installation.
  */
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
 import { readdirSync, statSync } from "node:fs";
 import {
   appendFile,
+  chmod,
   cp,
   lstat,
   mkdir,
@@ -28,7 +30,7 @@ import {
 import { createServer } from "node:net";
 import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
-import { describe } from "node:test";
+import { describe, mock } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { inspect } from "node:util";
 import { childEnvironment, run } from "../src/child.ts";
@@ -42,6 +44,7 @@ import { readPostmasterStatus, ServerLog } from "../src/server.ts";
 import { hideInitdbPassword, startPostgres, startWithHooks, withPostgres } from "../src/start.ts";
 import { startWindowsServer } from "../src/windows-server.ts";
 import { ansiCodePage, unchangedInCodePage } from "../src/windows.ts";
+import { createFixture } from "./fixtures.ts";
 import {
   installation,
   parentDirectory,
@@ -98,15 +101,20 @@ async function mode(path: string): Promise<number> {
   return (await stat(path)).mode & 0o777;
 }
 
-/** The entries of a Windows access list as `icacls` prints them, such as `HOST\\user:(OI)(CI)(F)`. */
-async function accessList(path: string): Promise<string[]> {
+/** Runs a program of Windows' System32 directory, and asserts that it succeeds. */
+async function systemTool(program: string, args: readonly string[]): Promise<string> {
   const systemRoot = process.env["SYSTEMROOT"] ?? "C:\\Windows";
-  const result = await run(join(systemRoot, "System32", "icacls.exe"), [path], {
+  const result = await run(join(systemRoot, "System32", program), args, {
     environment: { SYSTEMROOT: systemRoot },
     timeout: 10_000,
   });
   assert.equal(result.code, 0, result.output);
-  const [first = "", ...rest] = result.stdout.split(/\r?\n/);
+  return result.stdout;
+}
+
+/** The entries of a Windows access list as `icacls` prints them, such as `HOST\\user:(OI)(CI)(F)`. */
+async function accessList(path: string): Promise<string[]> {
+  const [first = "", ...rest] = (await systemTool("icacls.exe", [path])).split(/\r?\n/);
   // Entries have the form `account:(rights)`; the summary line, which Windows translates, has none.
   return [first.slice(path.length), ...rest].map(line => line.trim())
     .filter(line => line.includes(":("));
@@ -156,6 +164,81 @@ async function ipv6Loopback(): Promise<boolean> {
     server.listen(0, "::1", () => server.close(() => resolve(true)));
   });
 }
+
+// The real-server cases skip as root, where PostgreSQL refuses to run, so a run as root would pass without them.
+test("runs as an unprivileged user on Linux and macOS", {
+  skip: (windows || installation === undefined) && "only with an installation on Linux and macOS",
+}, () => {
+  assert.notEqual(process.getuid?.(), 0,
+    "Run the tests as an unprivileged user: PostgreSQL refuses root.");
+});
+
+// The installation's programs cannot run, so a check that let the start go on fails at initdb instead of leaving a
+// server running.
+test("refuses a start as root, and into an unwritable directory, before it creates anything", {
+  skip: process.getuid?.() === 0 && "root ignores directory permissions",
+}, async context => {
+  const fixture = await createFixture();
+  const parent = await parentDirectory();
+  const refused = (problem: (error: StartError) => void) => (error: unknown): true => {
+    assert.ok(error instanceof StartError, inspect(error));
+    assert.equal(error.phase, "preflight");
+    problem(error);
+    return true;
+  };
+  try {
+    if (!windows) {
+      const getuid = mock.method(process as NodeJS.Process & { getuid: () => number }, "getuid",
+        () => 0);
+      // Refused before the instance directory exists, rather than removed after it.
+      let created = false;
+      try {
+        await assert.rejects(
+          startWithHooks({ installation: fixture.root, directory: parent }, {
+            created: () => {
+              created = true;
+            },
+          }),
+          refused(error => assert.match(error.message, /refuses to run as root/)),
+        );
+      } finally {
+        getuid.mock.restore();
+      }
+      assert.equal(created, false);
+      assert.deepEqual(await readdir(parent), []);
+    }
+    // A directory in which the user cannot create anything: on Windows through an entry that denies it.
+    const user = windows
+      ? /"(S-1-[\d-]+)"/.exec(await systemTool("whoami.exe", ["/user", "/fo", "csv", "/nh"]))?.[1]
+      : undefined;
+    assert.ok(!windows || user !== undefined, "whoami printed no security identifier");
+    await (windows
+      ? systemTool("icacls.exe", [parent, "/deny", `*${user}:(AD,WD)`])
+      : chmod(parent, 0o500));
+    try {
+      // An account whose backup and restore privileges are enabled, as on GitHub's Windows runners, creates
+      // directories despite the entry, since Windows creates them with backup intent. Nothing holds such an account
+      // back, so the case can prove nothing there.
+      if (windows && await mkdir(join(parent, "probe")).then(() => true, () => false)) {
+        context.skip("this account creates directories despite a deny entry");
+        return;
+      }
+      await assert.rejects(startPostgres({ installation: fixture.root, directory: parent }),
+        refused(error =>
+          assert.match(String((error.cause as NodeJS.ErrnoException | undefined)?.code),
+            /^(EACCES|EPERM)$/)
+        ));
+      assert.deepEqual(await readdir(parent), []);
+    } finally {
+      await (windows
+        ? systemTool("icacls.exe", [parent, "/remove:d", `*${user}`])
+        : chmod(parent, 0o700));
+    }
+  } finally {
+    await rm(parent, { recursive: true, force: true });
+    await fixture.remove();
+  }
+});
 
 describe("the lifecycle", { skip }, () => {
   test("starts, answers, and stops and deletes its directory", async () => {
@@ -836,6 +919,45 @@ describe("the lifecycle", { skip }, () => {
     } finally {
       await writeFile(passwordFile, original).catch(() => {});
       await stopLeftover(instance);
+    }
+  });
+
+  test("on Windows, lets pg_ctl stop signal no other process that postmaster.pid names", {
+    skip: !windows && "Windows only",
+  }, async () => {
+    // PostgreSQL on Windows signals a server through a pipe that the server creates, named after its process ID, so a
+    // postmaster.pid whose process ID now belongs to another program reaches nothing. The stop relies on that.
+    const parent = await parentDirectory();
+    const data = join(parent, "data");
+    // It ends by itself, also when this process dies before its cleanup.
+    const decoy = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120_000);"], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    try {
+      assert.ok(decoy.pid !== undefined);
+      await mkdir(data);
+      // pg_ctl takes a directory with PG_VERSION for a cluster.
+      await writeFile(join(data, "PG_VERSION"), "18\n");
+      await writeFile(join(data, "postmaster.pid"), `${decoy.pid}\n${data}\n`);
+      await writeFile(join(parent, "openssl.cnf"), "");
+      const { pg_ctl: program } = (await openInstallation(installation ?? "")).executables;
+      const result = await run(program, ["-D", data, "stop", "-m", "immediate", "-W"], {
+        environment: childEnvironment(dirname(program), join(parent, "openssl.cnf")),
+        timeout: 30_000,
+      });
+      // The message, in any language, names the process ID that pg_ctl tried to signal.
+      assert.equal(result.code, 1, result.output);
+      assert.ok(result.output.includes(String(decoy.pid)), result.output);
+      await delay(1000);
+      assert.equal(decoy.exitCode, null, "the decoy ended");
+      assert.equal(decoy.signalCode, null, "the decoy ended");
+    } finally {
+      if (decoy.exitCode === null && decoy.signalCode === null) {
+        decoy.kill();
+        await once(decoy, "exit");
+      }
+      await rm(parent, { recursive: true, force: true });
     }
   });
 

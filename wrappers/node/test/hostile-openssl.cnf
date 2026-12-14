@@ -1,0 +1,14 @@
+# An OpenSSL configuration that breaks every program of the archive that loads it: it activates a provider that
+# does not exist, and config_diagnostics turns that into a failed initialization. security.test.ts and the musl
+# legs of the wrapper workflow use it as the caller's OPENSSL_CONF or as the host's own configuration.
+config_diagnostics = 1
+openssl_conf = openssl_init
+
+[openssl_init]
+providers = provider_sect
+
+[provider_sect]
+nonexistent = nonexistent_sect
+
+[nonexistent_sect]
+activate = 1

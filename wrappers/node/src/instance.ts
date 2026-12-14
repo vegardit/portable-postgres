@@ -51,6 +51,17 @@ export interface PostgresInstance extends AsyncDisposable {
    * database whose name is not ASCII only when that code page is UTF-8 (65001).
    */
   readonly clientEnvironment: (database?: string) => Record<string, string>;
+  /**
+   * The environment for the installation's own programs, such as its psql or pg_dump, ready to pass as `env`: the
+   * variables of `clientEnvironment()` on top of what the wrapper gives the programs that it starts itself. They get
+   * only what the operating system needs, the installation's programs first on `PATH`, messages in English and an
+   * empty OpenSSL configuration: the installation's OpenSSL otherwise reads the host's, which can break it, and no
+   * `PG*` or OpenSSL variable of the caller reaches them. Add what a program needs on top, such as `HOME` and a locale
+   * for interactive use. Start the programs by absolute path, `installation.executables.psql` or a program next to
+   * it: a bare name can resolve to another program, on Windows first in the current directory. Other clients keep the
+   * host's OpenSSL configuration with `clientEnvironment()`.
+   */
+  readonly bundledClientEnvironment: (database?: string) => Record<string, string>;
   /** Names may contain any character except control characters. */
   readonly createDatabase: (
     name: string,
@@ -158,6 +169,14 @@ export abstract class InstanceBase implements PostgresInstance {
       PGPASSFILE: this.#details.directory.passwordFile,
       // The server accepts only this method, so requiring it costs a working connection nothing.
       PGREQUIREAUTH: authenticationMethod,
+    };
+  }
+
+  bundledClientEnvironment(database: string = this.database): Record<string, string> {
+    return {
+      ...childEnvironment(dirname(this.installation.executables.psql),
+        this.#details.directory.opensslConfiguration),
+      ...this.clientEnvironment(database),
     };
   }
 

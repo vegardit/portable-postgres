@@ -26,13 +26,16 @@ import { startPostgres } from "../src/start.ts";
 import { type DirectoryHolder, holdDirectory } from "./directory-holder.ts";
 import { createFixture } from "./fixtures.ts";
 import {
+  cleanUp,
   installation,
   parentDirectory,
-  pgCtl,
+  postmasterFile,
   query,
+  running,
   shutDownImmediately,
   skip,
   test,
+  within,
 } from "./real-server.ts";
 
 const windows = process.platform === "win32";
@@ -53,19 +56,6 @@ async function ownerPid(directory: string): Promise<number> {
   return owner.pid;
 }
 
-/**
- * Whether a process ID is in use. A process that has ended counts as long as nobody has reaped it: an orphan, which a
- * killed supervisor leaves, stays such a zombie where Node is PID 1, as in CI's musl container.
- */
-function running(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /** Waits until `done` holds, at most `timeout` milliseconds. */
 async function waitFor(
   what: string,
@@ -76,24 +66,6 @@ async function waitFor(
   while (!await done()) {
     assert.ok(Date.now() < deadline, `${what} within ${timeout} ms`);
     await delay(100);
-  }
-}
-
-/**
- * Settles as `promise` does, or fails the case after `timeout` milliseconds, so that its `finally` still runs when
- * what the case waits for never comes.
- */
-async function within<T>(what: string, promise: Promise<T>, timeout: number): Promise<T> {
-  const timer = new AbortController();
-  try {
-    return await Promise.race([
-      promise,
-      delay(timeout, undefined, { signal: timer.signal }).then(() =>
-        assert.fail(`${what} within ${timeout} ms`)
-      ),
-    ]);
-  } finally {
-    timer.abort();
   }
 }
 
@@ -179,43 +151,6 @@ function caller(
   started.catch(() => {});
   ready.catch(() => {});
   return { exit, starting: started, directory: ready, kill: () => child.kill("SIGKILL") };
-}
-
-async function postmasterFile(data: string): ReturnType<typeof readPostmasterFile> {
-  return readPostmasterFile(data).catch(() => "missing" as const);
-}
-
-/**
- * Ends the servers that a failed case left in `parent`, waits until they have removed their postmaster.pid, which a
- * server does last, and returns whether all of them did. The wait is bounded. It sees only servers that have written
- * postmaster.pid: neither initdb nor a server that has yet to write it.
- */
-async function endLeftovers(parent: string): Promise<boolean> {
-  let ended = true;
-  for (const entry of await readdir(parent)) {
-    const data = join(parent, entry, "data");
-    const file = await postmasterFile(data);
-    if (file === "missing") continue;
-    if (windows) {
-      await pgCtl(join(parent, entry), "stop", "-m", "immediate", "-w").catch(() => {});
-    } else if (file.pid !== undefined && running(file.pid)) {
-      process.kill(file.pid, "SIGQUIT");
-    }
-    const deadline = Date.now() + 30_000;
-    while (Date.now() < deadline && await postmasterFile(data) !== "missing") await delay(100);
-    if (await postmasterFile(data) !== "missing") ended = false;
-  }
-  return ended;
-}
-
-/**
- * The cleanup of every case: ends what it left in `parent` and deletes `parent`, unless a server may still run there,
- * which keeps its files, as in `lifecycle.test.ts`. `retries` for files that a program may still hold a moment.
- */
-async function cleanUp(parent: string, retries = 0): Promise<void> {
-  if (await endLeftovers(parent)) {
-    await rm(parent, { recursive: true, force: true, maxRetries: retries, retryDelay: 500 });
-  }
 }
 
 test("runs the server in a supervisor of its own, which the caller's stop() ends", { skip },

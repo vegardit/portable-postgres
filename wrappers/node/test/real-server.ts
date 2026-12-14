@@ -7,13 +7,15 @@
 
 /** What the test files that start real servers share: the installation, a time limit, and ways to reach a server. */
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, realpath } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { test as nodeTest, type TestFn, type TestOptions } from "node:test";
 import { childEnvironment, run } from "../src/child.ts";
 import type { PostgresInstance } from "../src/instance.ts";
 import { openInstallation } from "../src/installation.ts";
+import { readPostmasterFile } from "../src/server.ts";
 
 const windows = process.platform === "win32";
 
@@ -35,9 +37,9 @@ export function test(name: string, ...rest: [TestFn] | [TestOptions, TestFn]): v
   void nodeTest(name, { timeout: 10 * 60_000, ...options }, fn);
 }
 
-/** Runs SQL through the installation's psql with nothing but the handle's client environment. */
+/** Runs SQL through the installation's psql with nothing but a handle's client environment, or a printed one. */
 export async function query(
-  instance: PostgresInstance,
+  instance: Pick<PostgresInstance, "installation" | "clientEnvironment">,
   sql: string,
   database?: string,
 ): Promise<string> {
@@ -86,4 +88,75 @@ export async function pgCtl(directory: string, ...args: string[]): Promise<void>
     timeout: 30_000,
   });
   assert.equal(result.code, 0, result.output);
+}
+
+/**
+ * Whether a process ID is in use. A process that has ended counts as long as nobody has reaped it: an orphan, such as a
+ * server whose caller or supervisor was killed, stays such a zombie where Node is PID 1, as in CI's musl container.
+ */
+export function running(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Settles as `promise` does, or fails the case after `timeout` milliseconds, so that its `finally` still runs when
+ * what the case waits for never comes.
+ */
+export async function within<T>(what: string, promise: Promise<T>, timeout: number): Promise<T> {
+  const timer = new AbortController();
+  try {
+    return await Promise.race([
+      promise,
+      delay(timeout, undefined, { signal: timer.signal }).then(() =>
+        assert.fail(`${what} within ${timeout} ms`)
+      ),
+    ]);
+  } finally {
+    timer.abort();
+  }
+}
+
+/** The postmaster.pid of a data directory, also "missing" when it cannot be read. */
+export async function postmasterFile(data: string): ReturnType<typeof readPostmasterFile> {
+  return readPostmasterFile(data).catch(() => "missing" as const);
+}
+
+/**
+ * Ends the servers that a case left in `parent`, waits until they have removed their postmaster.pid, which a
+ * server does last, and returns whether all of them did. The wait is bounded. It sees only servers that have written
+ * postmaster.pid: neither initdb nor a server that has yet to write it.
+ */
+export async function endLeftovers(parent: string): Promise<boolean> {
+  let ended = true;
+  for (const entry of await readdir(parent)) {
+    const data = join(parent, entry, "data");
+    const file = await postmasterFile(data);
+    if (file === "missing") continue;
+    if (windows) {
+      await pgCtl(join(parent, entry), "stop", "-m", "immediate", "-w").catch(() => {});
+    } else if (file.pid !== undefined && running(file.pid)) {
+      process.kill(file.pid, "SIGQUIT");
+    }
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline && await postmasterFile(data) !== "missing") await delay(100);
+    if (await postmasterFile(data) !== "missing") ended = false;
+  }
+  return ended;
+}
+
+/**
+ * The cleanup of every case: ends what it left in `parent` and deletes `parent`, unless a server may still run there,
+ * which keeps its files, as in `lifecycle.test.ts`. `retries` for files that a program may still hold a moment, as on
+ * Windows right after the end of a server: it removes postmaster.pid, which `pg_ctl stop -w` waits for, before it
+ * exits, and the cmd.exe that runs it holds server.log until then. Each retry waits 500 ms longer than the one before.
+ */
+export async function cleanUp(parent: string, retries = 5): Promise<void> {
+  if (await endLeftovers(parent)) {
+    await rm(parent, { recursive: true, force: true, maxRetries: retries, retryDelay: 500 });
+  }
 }

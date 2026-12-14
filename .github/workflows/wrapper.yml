@@ -151,12 +151,23 @@ jobs:
         run: |
           if [[ $LIBC == musl ]]; then
             # The tests run under the image's musl Node.js, unprivileged as the wrapper requires; a container
-            # job would run its steps as root. --pull always, because the runner can cache an older image.
-            docker run --rm --pull always --user nobody --network none \
-              --mount "type=bind,source=$PWD,target=/workspace" \
-              --mount "type=bind,source=$INSTALLATION,target=/installation,readonly" \
-              --workdir /workspace/wrappers/node --env PORTABLE_POSTGRES_TEST_INSTALLATION=/installation \
-              "$IMAGE" sh -ec 'node --version && node --run test'
+            # job would run its steps as root. The pull, because the runner can cache an older image.
+            docker pull --quiet "$IMAGE"
+            run_tests() {
+              docker run --rm --user nobody --network none \
+                --mount "type=bind,source=$PWD,target=/workspace" \
+                --mount "type=bind,source=$INSTALLATION,target=/installation,readonly" \
+                --workdir /workspace/wrappers/node --env PORTABLE_POSTGRES_TEST_INSTALLATION=/installation \
+                "$@"
+            }
+            run_tests "$IMAGE" sh -ec 'node --version && node --run test'
+            # The security cases once more on a host whose own OpenSSL configuration, which the archive's OpenSSL
+            # reads from /etc/ssl, breaks the archive's programs: neither the wrapper's programs nor those that a
+            # caller runs with bundledClientEnvironment() may read it.
+            hostile=$PWD/wrappers/node/test/hostile-openssl.cnf
+            run_tests --mount "type=bind,source=$hostile,target=/etc/ssl/openssl.cnf,readonly" \
+              --env PORTABLE_POSTGRES_TEST_HOSTILE_OPENSSL=1 \
+              "$IMAGE" node --test --test-force-exit test/security.test.ts
             exit
           fi
           node --version

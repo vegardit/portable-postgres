@@ -7,14 +7,16 @@
 
 /**
  * The process handling on Linux and macOS without a real installation: deadlines that hold while a program's
- * descendants keep its output open, and server processes that only a failed spawn or a real exit ends. Also the
- * reading of the server's output, and the rejection of a program that cannot be started, on every platform.
+ * descendants keep its output open, server processes that only a failed spawn or a real exit ends, and a stop that
+ * goes on to the immediate shutdown when the fast one does not end the server. Also the reading of the server's
+ * output, and the rejection of a program that cannot be started, on every platform.
  */
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
+import { inspect } from "node:util";
 import { run } from "../src/child.ts";
 import { reportsTakenPort, ServerLog, spawnServer } from "../src/server.ts";
 import { hideInitdbPassword } from "../src/start.ts";
@@ -132,6 +134,49 @@ describe("process handling on Linux and macOS", {
       server.child.kill("SIGKILL");
       // A server that a signal ends reports the signal, not an exit code.
       assert.deepEqual(await server.exit, { code: null, signal: "SIGKILL" });
+    } finally {
+      server.child.kill("SIGKILL");
+      await server.exit;
+      await log.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("escalates to an immediate shutdown when the fast one does not end the server", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "portable-postgres-process-"));
+    const program = join(directory, "server.sh");
+    // A server whose fast shutdown does not end it: SIGINT only prints a line, and SIGQUIT, the immediate shutdown,
+    // ends it. A trapped signal ends `wait` at once; the sleeps leave the output alone, which only the shell holds.
+    await writeFile(program, [
+      "#!/bin/sh",
+      "trap 'echo fast' INT",
+      "trap 'echo immediate; exit 3' QUIT",
+      "echo ready",
+      // At most 30 rounds: if the ready line got lost, the server's end settles the wait for it.
+      "i=0",
+      'while [ "$i" -lt 30 ]; do sleep 1 >/dev/null 2>&1 & wait $!; i=$((i + 1)); done',
+      "",
+    ].join("\n"), { mode: 0o755 });
+    const lines: string[] = [];
+    const ready = Promise.withResolvers<void>();
+    const log = new ServerLog(join(directory, "server.log"), line => {
+      lines.push(line);
+      if (line === "ready") ready.resolve();
+    });
+    const server = spawnServer(program, join(directory, "data"), [], environment, log);
+    try {
+      await Promise.race([
+        ready.promise,
+        server.exit.then(exit =>
+          assert.fail(`the server ended before it was ready: ${inspect(exit)}`)
+        ),
+      ]);
+      const started = Date.now();
+      assert.deepEqual(await server.stop(1000), { code: 3, signal: null });
+      // The first step waits its whole deadline; the second ends at once.
+      const elapsed = Date.now() - started;
+      assert.ok(elapsed >= 900 && elapsed < 5000, `the stop took ${elapsed} ms`);
+      assert.deepEqual(lines, ["ready", "fast", "immediate"]);
     } finally {
       server.child.kill("SIGKILL");
       await server.exit;
