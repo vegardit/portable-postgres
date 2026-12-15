@@ -33,6 +33,7 @@ import { dirname, join } from "node:path";
 import { describe, mock } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { inspect } from "node:util";
+import { bootstrapClient, runSql } from "../src/bootstrap.ts";
 import { childEnvironment, run } from "../src/child.ts";
 import { StartError, StopError } from "../src/errors.ts";
 import type { ConnectionConfig } from "../src/index.ts";
@@ -46,6 +47,7 @@ import { startWindowsServer } from "../src/windows-server.ts";
 import { ansiCodePage, unchangedInCodePage } from "../src/windows.ts";
 import { createFixture } from "./fixtures.ts";
 import {
+  cleanUp,
   installation,
   parentDirectory,
   pgCtl,
@@ -53,6 +55,7 @@ import {
   shutDownImmediately,
   skip,
   test,
+  waitForResult,
 } from "./real-server.ts";
 
 const windows = process.platform === "win32";
@@ -80,11 +83,7 @@ async function waitForSession(instance: PostgresInstance, prefix: string): Promi
   const sql =
     "SELECT count(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND state = 'active' "
     + `AND query LIKE '${prefix.replaceAll("'", "''")}%';`;
-  const deadline = Date.now() + 30_000;
-  while (await query(instance, sql) !== "1") {
-    assert.ok(Date.now() < deadline, `no session ran ${prefix} within 30 s`);
-    await delay(50);
-  }
+  await waitForResult(instance, sql, "1");
 }
 
 /** Waits until the server in the instance directory, which no handle controls, is ready, then stops it. */
@@ -291,9 +290,27 @@ describe("the lifecycle", { skip }, () => {
       );
       assert.equal(await query(instance, "SHOW listen_addresses;"), "127.0.0.1");
       assert.equal(await query(instance, "SHOW unix_socket_directories;"), "");
+      assert.equal(await query(instance, "SHOW shared_preload_libraries;"), "");
     });
+    // The caller's settings override the wrapper's defaults, and their values reach the server unchanged: on Windows
+    // through the configuration file, not through cmd.exe. The archive has no message translations, so another
+    // lc_messages keeps the messages that the wrapper reads in English.
+    const text = `it's "quoted": 100% & %PATH% !x! ^ C:\\Program Files\\x\\ é`;
     await withPostgres(
-      { installation, durability: "durable", locale: { builtinLocale: "PG_UNICODE_FAST" } },
+      {
+        installation,
+        durability: "durable",
+        locale: { builtinLocale: "PG_UNICODE_FAST" },
+        settings: {
+          LC_Messages: "POSIX",
+          "Wrapper_Test.Text": text,
+          "wrapper_test.empty": "",
+          work_mem: 65_536,
+          jit: false,
+          password_encryption: "scram-sha-256",
+          log_destination: "stderr",
+        },
+      },
       async instance => {
         assert.equal(await query(instance, "SHOW fsync;"), "on");
         assert.equal(
@@ -301,6 +318,21 @@ describe("the lifecycle", { skip }, () => {
             "SELECT datlocale FROM pg_database WHERE datname = current_database();"),
           "PG_UNICODE_FAST",
         );
+        assert.equal(await query(instance, "SHOW lc_messages;"), "POSIX");
+        // Compared as hexadecimal UTF-8, which no client encoding of psql can change.
+        assert.equal(
+          await query(instance,
+            "SELECT encode(convert_to(current_setting('wrapper_test.text'), 'UTF8'), 'hex');"),
+          Buffer.from(text).toString("hex"),
+        );
+        assert.equal(await query(instance, "SELECT current_setting('wrapper_test.empty') = '';"),
+          "t");
+        assert.equal(await query(instance, "SHOW work_mem;"), "64MB");
+        assert.equal(await query(instance, "SHOW jit;"), "off");
+        // The invariants hold whatever the caller sets.
+        assert.equal(await query(instance, "SHOW listen_addresses;"), "127.0.0.1");
+        assert.equal(await query(instance, "SHOW port;"), String(instance.port));
+        assert.equal(await query(instance, "SHOW unix_socket_directories;"), "");
       },
     );
     await withPostgres({ installation, locale: { provider: "icu", icuLocale: "und" } },
@@ -521,26 +553,48 @@ describe("the lifecycle", { skip }, () => {
   test("aborts in every phase, and leaves nothing behind", async () => {
     const parent = await parentDirectory();
     try {
-      const phases: Array<[string, (line: string, source: string) => boolean]> = [
+      const phases: Array<[string, (line: string, source: string) => boolean, StartOptions?]> = [
         ["initdb", (_line, source) => source === "initdb"],
         ["start", (_line, source) => source === "server"],
         ["ready", line => line.includes("ready to accept connections")],
+        // The first client to log in is the identity check that the ready phase runs, before the database exists. Its
+        // backend logs the login, then waits post_auth_delay seconds before it answers the query, so the abort comes
+        // while psql waits, also on Windows, where the wrapper reads the log every 200 ms.
+        [
+          "identity check",
+          line => line.includes("connection authorized:"),
+          { settings: { log_connections: "on", post_auth_delay: 2 } },
+        ],
       ];
-      for (const [phase, when] of phases) {
+      for (const [phase, when, options] of phases) {
         const controller = new AbortController();
         const reason = new Error("aborted in phase " + phase);
+        const linesAfterAbort: string[] = [];
         await assert.rejects(
           start({
+            ...options,
             directory: parent,
             database: "other",
             signal: controller.signal,
             onLog: (line, source) => {
+              if (controller.signal.aborted) linesAfterAbort.push(line);
               if (when(line, source)) controller.abort(reason);
             },
           }),
           (error: unknown) => error === reason,
         );
         assert.deepEqual(await readdir(parent), [], phase);
+        if (phase === "identity check") {
+          // A start that let the query finish would reject with the same reason, only later. The server's log tells them
+          // apart: the backend was still waiting when the shutdown ended it, or, on Windows, when it missed its client.
+          assert.ok(
+            linesAfterAbort.some(line =>
+              /terminating connection due to administrator command|connection to client lost/
+                .test(line)
+            ),
+            linesAfterAbort.join("\n"),
+          );
+        }
       }
       // No line of output marks the bootstrap phase, so a hook aborts at its beginning: the bootstrap client's psql,
       // which would create the database, starts with the aborted signal and is ended at once.
@@ -595,7 +649,11 @@ describe("the lifecycle", { skip }, () => {
     const port = (occupied.address() as { port: number }).port;
     let instance: PostgresInstance | undefined;
     try {
-      instance = await startWithHooks({ installation }, { firstPort: port });
+      // Verbose messages, which put an error code before each message's text, still show that the port is taken.
+      instance = await startWithHooks(
+        { installation, settings: { log_error_verbosity: "verbose" } },
+        { firstPort: port },
+      );
       assert.notEqual(instance.port, port);
       assert.equal(await readFile(join(instance.directory, "pgpass"), "utf8"),
         passwordFileLine(instance.host, instance.port, instance.user, instance.password));
@@ -607,6 +665,61 @@ describe("the lifecycle", { skip }, () => {
     } finally {
       occupied.close();
       await stopLeftover(instance);
+    }
+  });
+
+  test("keeps the caller's session settings out of the wrapper's own sessions", async () => {
+    const parent = await parentDirectory();
+    try {
+      const instance = await start({
+        directory: parent,
+        database: "app",
+        settings: {
+          session_preload_libraries: "missing",
+          local_preload_libraries: "missing",
+          statement_timeout: 1,
+          // Too short a value would end every session, the wrapper's too, while it is being set up.
+          transaction_timeout: 60_000,
+          idle_session_timeout: 60_000,
+          default_transaction_read_only: true,
+          search_path: "app, pg_catalog",
+        },
+      });
+      await instance.createDatabase("second");
+      // Read back, because some of them would show no effect on the start and createDatabase().
+      const psql = instance.installation.executables.psql;
+      const client = bootstrapClient(
+        psql,
+        childEnvironment(dirname(psql), join(instance.directory, "openssl.cnf")),
+        {
+          host: instance.host,
+          port: instance.port,
+          user: instance.user,
+          passwordFile: join(instance.directory, "pgpass"),
+        },
+      );
+      const settings = await runSql(
+        client,
+        "SELECT name || '=' || setting FROM pg_settings WHERE name IN ('default_transaction_read_only', "
+          + "'idle_session_timeout', 'local_preload_libraries', 'search_path', 'session_preload_libraries', "
+          + "'statement_timeout', 'transaction_timeout') ORDER BY name COLLATE \"C\";",
+        30_000,
+      );
+      assert.deepEqual(settings.trim().split(/\r?\n/), [
+        "default_transaction_read_only=off",
+        "idle_session_timeout=0",
+        "local_preload_libraries=",
+        "search_path=pg_catalog",
+        "session_preload_libraries=",
+        "statement_timeout=0",
+        "transaction_timeout=0",
+      ]);
+      // The caller's own sessions do get them: PostgreSQL refuses each one for the missing library.
+      await assert.rejects(query(instance, "SELECT 1;"), /could not access file "missing"/);
+      await instance.stop();
+      assert.deepEqual(await readdir(parent), []);
+    } finally {
+      await cleanUp(parent);
     }
   });
 
@@ -809,6 +922,24 @@ describe("the lifecycle", { skip }, () => {
           withoutPassword(error);
           return true;
         });
+      // A misspelled setting, which the options cannot know, ends the server at its start, and the log names it. As
+      // after any other end of the server on its own, the directory is kept for diagnosis.
+      let keptBySetting: string | undefined;
+      await assert.rejects(
+        startLogged({ directory: parent, password, settings: { wrok_mem: "64MB" } }),
+        (error: unknown) => {
+          assert.ok(error instanceof StartError, inspect(error));
+          assert.equal(error.phase, "start");
+          assert.match(error.log, /unrecognized configuration parameter "wrok_mem"/);
+          assert.equal(dirname(error.directory ?? ""), parent);
+          keptBySetting = error.directory;
+          withoutPassword(error);
+          return true;
+        },
+      );
+      if (keptBySetting !== undefined) {
+        await rm(keptBySetting, { recursive: true, force: true, maxRetries: 100 });
+      }
       // The deadline kills initdb with every process it started, so the directory is deleted too. Windows ends only
       // initdb, so the directory is kept, and the test deletes it once nothing uses it any more.
       let keptByInitdb: string | undefined;

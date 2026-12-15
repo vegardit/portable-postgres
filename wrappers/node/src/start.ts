@@ -257,7 +257,7 @@ class StartSequence {
       mode: 0o600,
     });
     await writePrivateFile(join(directory.data, configurationFileName),
-      wrapperConfiguration(config.durability));
+      wrapperConfiguration(config));
     await appendFile(join(directory.data, "postgresql.conf"), includeLine);
     this.#log = new ServerLog(directory.serverLog, config.onLog === undefined
       ? undefined

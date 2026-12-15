@@ -23,10 +23,30 @@ export interface BootstrapClient {
 }
 
 /**
+ * The session settings that the wrapper's own sessions set back, because the caller's `settings` can otherwise end each
+ * of them or make `CREATE DATABASE` fail: a missing library refuses every session, and without a session a server on
+ * Windows cannot be stopped, since nothing confirms its identity. PostgreSQL applies these options before it loads the
+ * libraries. They cannot help against a `transaction_timeout` of a few milliseconds, which ends every session, the
+ * caller's too, while it is still being set up.
+ *
+ * The search path is a matter of security: with a schema before `pg_catalog`, the identity check would run functions
+ * of that schema as the superuser, so any role that may create functions there could run code as the superuser.
+ */
+const sessionOptions = [
+  "session_preload_libraries=",
+  "local_preload_libraries=",
+  "statement_timeout=0",
+  "transaction_timeout=0",
+  "idle_session_timeout=0",
+  "default_transaction_read_only=off",
+  "search_path=pg_catalog",
+].map(setting => "-c " + setting).join(" ");
+
+/**
  * Adds the connection to a program environment. `PGREQUIREAUTH` keeps another server on the port from getting the
  * password in clear text or from faking a login; `PGSSLMODE=disable` keeps the caller's certificates and the home
  * directory's certificate files out of the bootstrap; `PGCLIENTENCODING` makes input and output UTF-8 whatever
- * encoding the cluster has.
+ * encoding the cluster has; `PGOPTIONS` carries the session options above.
  */
 export function bootstrapClient(
   psql: string,
@@ -44,6 +64,7 @@ export function bootstrapClient(
       PGREQUIREAUTH: authenticationMethod,
       PGSSLMODE: "disable",
       PGCLIENTENCODING: "utf8",
+      PGOPTIONS: sessionOptions,
     },
   };
 }

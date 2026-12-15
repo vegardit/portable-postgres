@@ -37,11 +37,15 @@ export function test(name: string, ...rest: [TestFn] | [TestOptions, TestFn]): v
   void nodeTest(name, { timeout: 10 * 60_000, ...options }, fn);
 }
 
-/** Runs SQL through the installation's psql with nothing but a handle's client environment, or a printed one. */
+/**
+ * Runs SQL through the installation's psql with nothing but a handle's client environment, or a printed one, and the
+ * variables of `changes`.
+ */
 export async function query(
   instance: Pick<PostgresInstance, "installation" | "clientEnvironment">,
   sql: string,
   database?: string,
+  changes: Readonly<Record<string, string>> = {},
 ): Promise<string> {
   const psql = instance.installation.executables.psql;
   const result = await run(psql, [
@@ -50,12 +54,32 @@ export async function query(
     "--tuples-only",
     "--set=ON_ERROR_STOP=1",
   ], {
-    environment: { PATH: dirname(psql), LC_ALL: "C", ...instance.clientEnvironment(database) },
+    environment: {
+      PATH: dirname(psql),
+      LC_ALL: "C",
+      ...instance.clientEnvironment(database),
+      ...changes,
+    },
     input: sql,
     timeout: 30_000,
   });
   assert.equal(result.code, 0, result.output);
   return result.stdout.trim();
+}
+
+/** Repeats a query until it returns `expected`, for a state that another session or a background worker reaches. */
+export async function waitForResult(
+  instance: Pick<PostgresInstance, "installation" | "clientEnvironment">,
+  sql: string,
+  expected: string,
+): Promise<void> {
+  const deadline = Date.now() + 30_000;
+  let result = await query(instance, sql);
+  while (result !== expected) {
+    assert.ok(Date.now() < deadline, `${sql} returned ${JSON.stringify(result)} for 30 s`);
+    await delay(50);
+    result = await query(instance, sql);
+  }
 }
 
 /**
@@ -133,12 +157,16 @@ export async function postmasterFile(data: string): ReturnType<typeof readPostma
  */
 export async function endLeftovers(parent: string): Promise<boolean> {
   let ended = true;
-  for (const entry of await readdir(parent)) {
-    const data = join(parent, entry, "data");
+  for (const entry of await readdir(parent, { withFileTypes: true })) {
+    // A file, such as a server's key, is no instance. Below one, Linux and macOS report another error than for a
+    // missing postmaster.pid, which would look like a server that has not ended.
+    if (!entry.isDirectory()) continue;
+    const directory = join(parent, entry.name);
+    const data = join(directory, "data");
     const file = await postmasterFile(data);
     if (file === "missing") continue;
     if (windows) {
-      await pgCtl(join(parent, entry), "stop", "-m", "immediate", "-w").catch(() => {});
+      await pgCtl(directory, "stop", "-m", "immediate", "-w").catch(() => {});
     } else if (file.pid !== undefined && running(file.pid)) {
       process.kill(file.pid, "SIGQUIT");
     }

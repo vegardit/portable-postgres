@@ -25,6 +25,8 @@ test("applies the defaults", () => {
   assert.match(config.password, /^[\w-]{43}$/);
   assert.notEqual(startConfig({ installation: "installation" }).password, config.password);
   assert.equal(config.database, "postgres");
+  assert.deepEqual(config.preload, []);
+  assert.deepEqual(config.settings, []);
   assert.equal(config.durability, "disposable");
   assert.deepEqual(config.locale, {
     encoding: "utf8",
@@ -73,6 +75,118 @@ test("accepts names of 63 bytes and refuses longer ones, which PostgreSQL would 
     /at most 63 bytes/);
 });
 
+test("keeps the order of preload and settings, and the settings' names in lowercase", () => {
+  const config = startConfig({
+    installation: "i",
+    preload: ["pg_cron", "timescaledb"],
+    settings: {
+      Work_Mem: "64MB",
+      "Custom.Value": 'a\'b\\c %& "d" é',
+      search_path: "",
+      max_connections: 20,
+      jit: false,
+      // The value that the restricted settings allow, in each spelling that the wrapper accepts.
+      password_encryption: "SCRAM-SHA-256",
+      log_destination: " stderr ,STDERR",
+      log_error_verbosity: "Verbose",
+      log_min_messages: "warning",
+      // TLS needs no exception: the wrapper's own clients connect without it.
+      ssl: true,
+      ssl_cert_file: "/certificates/server.crt",
+    },
+  });
+  assert.deepEqual(config.preload, ["pg_cron", "timescaledb"]);
+  assert.deepEqual(config.settings, [
+    ["work_mem", "64MB"],
+    ["custom.value", 'a\'b\\c %& "d" é'],
+    ["search_path", ""],
+    ["max_connections", 20],
+    ["jit", false],
+    ["password_encryption", "SCRAM-SHA-256"],
+    ["log_destination", " stderr ,STDERR"],
+    ["log_error_verbosity", "Verbose"],
+    ["log_min_messages", "warning"],
+    ["ssl", true],
+    ["ssl_cert_file", "/certificates/server.crt"],
+  ]);
+});
+
+test("refuses the settings that the wrapper relies on or that an option sets, in any letter case", () => {
+  const names = [
+    "listen_addresses",
+    "port",
+    "unix_socket_directories",
+    "unix_socket_permissions",
+    "hba_file",
+    "ident_file",
+    "data_directory",
+    "config_file",
+    "external_pid_file",
+    "shared_preload_libraries",
+    "fsync",
+    "timescaledb.telemetry_level",
+    "logging_collector",
+    "include",
+    "include_dir",
+    "include_if_exists",
+  ];
+  for (const name of names) {
+    for (const spelling of [name, name.toUpperCase(), name[0]?.toUpperCase() + name.slice(1)]) {
+      assert.throws(
+        () => startConfig({ installation: "i", settings: { [spelling]: "off" } }),
+        (error: unknown) => {
+          assert.ok(error instanceof TypeError, spelling);
+          assert.match(error.message, new RegExp(`^Setting "${spelling}" is refused: `), spelling);
+          return true;
+        },
+      );
+    }
+  }
+  const restricted: Array<[string, unknown, RegExp]> = [
+    ["password_encryption", "md5", /must be scram-sha-256/],
+    // PostgreSQL reads no spaces around an enum value.
+    ["password_encryption", " scram-sha-256", /must be scram-sha-256/],
+    ["password_encryption", true, /must be scram-sha-256/],
+    ["Password_Encryption", "MD5", /must be scram-sha-256/],
+    ["log_destination", "csvlog", /must be stderr/],
+    ["log_destination", "stderr,jsonlog", /must be stderr/],
+    ["LOG_DESTINATION", "STDERR,syslog", /must be stderr/],
+    ["log_destination", "", /must be stderr/],
+    // PostgreSQL would read a quoted list item, but the wrapper does not.
+    ["log_destination", '"stderr"', /must be stderr/],
+    ["log_destination", 1, /must be stderr/],
+    ["log_error_verbosity", "terse", /must be default or verbose/],
+    ["Log_Error_Verbosity", "TERSE", /must be default or verbose/],
+    ["log_min_messages", "fatal", /must be log or a level below it/],
+    ["log_min_messages", "PANIC", /must be log or a level below it/],
+  ];
+  for (const [name, value, message] of restricted) {
+    const label = `${name} = ${JSON.stringify(value)}`;
+    assert.throws(() => startConfig({ installation: "i", settings: { [name]: value } }),
+      (error: unknown) => {
+        assert.ok(error instanceof TypeError, label);
+        assert.match(error.message, message, label);
+        return true;
+      });
+  }
+});
+
+test("accepts text outside ASCII only where the server keeps UTF-8 as it is", () => {
+  const given = { installation: "i", database: "café", settings: { "custom.value": "é" } };
+  // PostgreSQL ignores letter case and punctuation in the names of encodings.
+  for (const encoding of [undefined, "utf8", "Utf_8", "Unicode", "SQL_ASCII"]) {
+    const config = startConfig({ ...given, locale: { encoding, provider: "libc" } });
+    assert.equal(config.database, "café", encoding);
+    assert.deepEqual(config.settings, [["custom.value", "é"]], encoding);
+  }
+  const locale = { encoding: "LATIN1", provider: "libc" };
+  assert.equal(startConfig({ installation: "i", database: "app", locale }).database, "app");
+  assert.throws(() => startConfig({ installation: "i", database: "café", locale }),
+    /^TypeError: database must be ASCII with the encoding "LATIN1"/);
+  assert.throws(() => startConfig({ ...given, database: "app", locale }),
+    /^TypeError: Setting "custom\.value" must be ASCII with the encoding "LATIN1"/);
+});
+
 test("checks the names that createDatabase and dropDatabase quote like the start options", () => {
   assert.equal(checkName('da=ta "x" ü', "The database name"), 'da=ta "x" ü');
   assert.throws(() => checkName("x\uD800", "The database name"),
@@ -85,9 +199,78 @@ test("refuses invalid options", () => {
     ["no installation", {}, /Pass installation/],
     [
       "an option of a later version",
-      { installation: "i", settings: {} },
-      /Unknown start option: settings/,
+      { installation: "i", install: {} },
+      /Unknown start option: install/,
     ],
+    ["preload as text", { installation: "i", preload: "pg_cron" }, /preload must be an array/],
+    [
+      "a library that needs no preload",
+      { installation: "i", preload: ["vector"] },
+      /preload must name only "timescaledb", "pg_textsearch", "pg_cron", "pg_stat_statements"/,
+    ],
+    [
+      "a library in other letter case",
+      { installation: "i", preload: ["PG_CRON"] },
+      /preload must name only/,
+    ],
+    [
+      "an undefined entry in preload",
+      { installation: "i", preload: ["pg_cron", undefined] },
+      /preload must name only/,
+    ],
+    [
+      "a library named twice",
+      { installation: "i", preload: ["pg_cron", "timescaledb", "pg_cron"] },
+      /preload names "pg_cron" twice/,
+    ],
+    [
+      "settings that are no object",
+      { installation: "i", settings: [] },
+      /settings must be an object/,
+    ],
+    [
+      "two setting names that differ only in letter case",
+      { installation: "i", settings: { work_mem: "1MB", WORK_MEM: "2MB" } },
+      /Setting "WORK_MEM" and "work_mem" name the same setting/,
+    ],
+    ...[
+      "",
+      "1abc",
+      "a-b",
+      "a.b.c",
+      "a b",
+      "work_mem ",
+      "äbc",
+      "wor\u212A_mem",
+      "a$b",
+      ".a",
+      "a.",
+      "x = 'y'\nport",
+    ]
+      .map(
+        (name): [string, unknown, RegExp] => [
+          "the setting name " + JSON.stringify(name),
+          { installation: "i", settings: { [name]: "1" } },
+          /is no setting name/,
+        ],
+      ),
+    ...["a\nb", "a\rb", "a\0b", "\u0085"].map((value): [string, unknown, RegExp] => [
+      "a control character in a setting's value: " + JSON.stringify(value),
+      { installation: "i", settings: { application_name: value } },
+      /Setting "application_name" must not contain control characters/,
+    ]),
+    [
+      "an unpaired surrogate in a setting's value",
+      { installation: "i", settings: { application_name: "a\uD800" } },
+      /Setting "application_name" must be valid Unicode/,
+    ],
+    ...[Number.NaN, Number.POSITIVE_INFINITY, null, undefined, 1n, ["a"], { a: 1 }].map(
+      (value): [string, unknown, RegExp] => [
+        "the setting value " + String(value),
+        { installation: "i", settings: { work_mem: value } },
+        /Setting "work_mem" must be a string, a finite number or a boolean/,
+      ],
+    ),
     ["a misspelled option", { installation: "i", databse: "x" }, /Unknown start option: databse/],
     ["options that are no object", "postgres", /must be an object/],
     [

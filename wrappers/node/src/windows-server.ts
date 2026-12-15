@@ -121,10 +121,11 @@ const endGrace = 1000;
 
 /**
  * How the postmaster announces that it exits with code 1 after a crash during a shutdown (`postmaster.c`). The wrapper
- * sets `lc_messages` to C, so the line is in English. A backend can log the same text, for example through
- * `RAISE LOG`; the wrapper then only reports an unknown exit status and keeps the directory.
+ * sets `lc_messages` to C, so the line is in English. With `log_error_verbosity = verbose`, an error code comes before
+ * the text. A backend can log the same text, for example through `RAISE LOG`; the wrapper then only reports an unknown
+ * exit status and keeps the directory.
  */
-const abnormalShutdownLine = /LOG:\s+abnormal database system shutdown$/;
+const abnormalShutdownLine = /LOG:\s+(?:[0-9A-Z]{5}:\s+)?abnormal database system shutdown$/;
 
 /** What the control of a Windows server needs. */
 export interface WindowsServerOptions {

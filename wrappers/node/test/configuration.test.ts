@@ -59,9 +59,74 @@ test("writes the server's files", () => {
   ]);
   assert.equal(hbaConfiguration("127.0.0.1"), "host all all 127.0.0.1/32 scram-sha-256\n");
   assert.equal(hbaConfiguration("::1"), "host all all ::1/128 scram-sha-256\n");
-  assert.match(wrapperConfiguration("disposable"), /^lc_messages = 'C'\nfsync = 'off'\n$/m);
-  assert.doesNotMatch(wrapperConfiguration("durable"), /fsync/);
   assert.equal(includeLine, "\ninclude 'portable-postgres.conf'\n");
+});
+
+test("writes the wrapper's defaults, the values of the options, and then the caller's settings", () => {
+  const header = "# Written by @vegardit/portable-postgres for this instance only.\n";
+  const plain = {
+    durability: "disposable",
+    preload: [],
+    database: "postgres",
+    settings: [],
+  } as const;
+  assert.equal(wrapperConfiguration(plain), header + "lc_messages = 'C'\nfsync = 'off'\n");
+  assert.equal(wrapperConfiguration({ ...plain, durability: "durable" }),
+    header + "lc_messages = 'C'\n");
+  // Each library alone: only pg_cron and TimescaleDB bring settings of their own, and more worker slots.
+  assert.equal(
+    wrapperConfiguration({ ...plain, durability: "durable", preload: ["pg_textsearch"] }),
+    header + "lc_messages = 'C'\nshared_preload_libraries = 'pg_textsearch'\n",
+  );
+  assert.equal(
+    wrapperConfiguration({ ...plain, durability: "durable", preload: ["timescaledb"] }),
+    header
+      + "lc_messages = 'C'\nmax_worker_processes = '16'\nshared_preload_libraries = 'timescaledb'\n"
+      + "timescaledb.telemetry_level = 'off'\n",
+  );
+  assert.equal(
+    wrapperConfiguration({
+      durability: "durable",
+      preload: ["pg_cron"],
+      database: "it's C:\\db",
+      settings: [],
+    }),
+    header + "lc_messages = 'C'\ncron.database_name = 'it''s C:\\\\db'\n"
+      + "cron.use_background_workers = 'on'\nmax_worker_processes = '16'\n"
+      + "shared_preload_libraries = 'pg_cron'\n",
+  );
+  // All four in the caller's order, and the caller's settings last, so that they override the defaults.
+  assert.equal(
+    wrapperConfiguration({
+      durability: "disposable",
+      preload: ["pg_stat_statements", "pg_cron", "timescaledb", "pg_textsearch"],
+      database: "app",
+      settings: [
+        ["lc_messages", "en_US.UTF-8"],
+        ["cron.use_background_workers", false],
+        ["work_mem", 65_536],
+        ["random_page_cost", 1.5],
+        ["custom.path", "C:\\Program Files\\x"],
+        ["search_path", ""],
+      ],
+    }),
+    header + [
+      "lc_messages = 'C'",
+      "cron.database_name = 'app'",
+      "cron.use_background_workers = 'on'",
+      "max_worker_processes = '16'",
+      "shared_preload_libraries = 'pg_stat_statements,pg_cron,timescaledb,pg_textsearch'",
+      "fsync = 'off'",
+      "timescaledb.telemetry_level = 'off'",
+      "lc_messages = 'en_US.UTF-8'",
+      "cron.use_background_workers = 'off'",
+      "work_mem = '65536'",
+      "random_page_cost = '1.5'",
+      "custom.path = 'C:\\\\Program Files\\\\x'",
+      "search_path = ''",
+      "",
+    ].join("\n"),
+  );
 });
 
 test("reads the process ID and the status of postmaster.pid", () => {

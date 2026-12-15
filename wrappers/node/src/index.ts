@@ -22,7 +22,14 @@ export {
   type OpenInstallationOptions,
 } from "./installation.ts";
 export type { ConnectionConfig, PostgresInstance } from "./instance.ts";
-export type { LocaleOptions, LoopbackHost, StartOptions, StartTimeouts } from "./options.ts";
+export type {
+  LocaleOptions,
+  LoopbackHost,
+  PreloadLibrary,
+  SettingValue,
+  StartOptions,
+  StartTimeouts,
+} from "./options.ts";
 export { type Target, targets } from "./platform.ts";
 export type { ServerExit } from "./server.ts";
 export { startPostgres, withPostgres } from "./start.ts";

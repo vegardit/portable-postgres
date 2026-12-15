@@ -10,7 +10,7 @@
  * Settings reach the server in three groups: the invariants on the command line, which override every file; the
  * wrapper's defaults in `portable-postgres.conf`; and, after them in the same file, the caller's settings.
  */
-import type { LoopbackHost } from "./options.ts";
+import type { LoopbackHost, SettingValue, StartConfig } from "./options.ts";
 
 /** The wrapper's own configuration file in the data directory, included last by `postgresql.conf`. */
 export const configurationFileName = "portable-postgres.conf";
@@ -41,15 +41,41 @@ export function hbaConfiguration(host: LoopbackHost): string {
   return `host all all ${host}/${host === "::1" ? 128 : 32} ${authenticationMethod}\n`;
 }
 
-/** The wrapper's defaults and the values that options control, as `portable-postgres.conf` holds them. */
-export function wrapperConfiguration(durability: "disposable" | "durable"): string {
-  const settings: Array<[string, string]> = [["lc_messages", "C"]];
-  if (durability === "disposable") settings.push(["fsync", "off"]);
+/**
+ * `portable-postgres.conf`: the wrapper's defaults, the values that options control, and then the caller's settings,
+ * which override the defaults because PostgreSQL uses the last value of a setting that it reads. The caller cannot set
+ * the values that options control.
+ */
+export function wrapperConfiguration(
+  config: Pick<StartConfig, "durability" | "preload" | "database" | "settings">,
+): string {
+  const { preload } = config;
+  const settings: Array<readonly [string, SettingValue]> = [["lc_messages", "C"]];
+  if (preload.includes("pg_cron")) {
+    settings.push(["cron.database_name", config.database], ["cron.use_background_workers", true]);
+  }
+  // pg_cron's launcher and running jobs, and TimescaleDB's launcher and its scheduler for each database, take worker
+  // slots from the 8 that PostgreSQL has by default. Measured with all four libraries and five running cron jobs, a
+  // parallel query then got none of its 4 workers, and no line of the log said so; with 16 it got all of them.
+  if (preload.includes("pg_cron") || preload.includes("timescaledb")) {
+    settings.push(["max_worker_processes", 16]);
+  }
+  if (preload.length > 0) settings.push(["shared_preload_libraries", preload.join(",")]);
+  if (config.durability === "disposable") settings.push(["fsync", false]);
+  if (preload.includes("timescaledb")) settings.push(["timescaledb.telemetry_level", "off"]);
   return [
     "# Written by @vegardit/portable-postgres for this instance only.",
-    ...settings.map(([name, value]) => `${name} = ${quoteConfigurationValue(value)}`),
+    ...[...settings, ...config.settings].map(([name, value]) =>
+      `${name} = ${quoteConfigurationValue(configurationText(value))}`
+    ),
     "",
   ].join("\n");
+}
+
+/** A setting's value as text: booleans as `on` and `off`, which PostgreSQL reads for every boolean setting. */
+function configurationText(value: SettingValue): string {
+  if (typeof value === "boolean") return value ? "on" : "off";
+  return String(value);
 }
 
 /** The line that makes `postgresql.conf` read the wrapper's file after its own settings. */

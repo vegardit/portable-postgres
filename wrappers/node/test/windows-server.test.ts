@@ -192,16 +192,19 @@ test("stops a ready server with a fast shutdown, and reports exit code 0", async
 });
 
 test("reports an unknown status when a crash ends its own shutdown, also without postmaster.pid", async () => {
-  for (const abnormal of [false, true]) {
+  // The line that announces an abnormal shutdown, also with the error code of log_error_verbosity = verbose.
+  for (const abnormal of [
+    undefined,
+    "LOG:  abnormal database system shutdown",
+    "LOG:  00000: abnormal database system shutdown",
+  ]) {
     await withScenario({
       stop: async (_mode, scenario) => {
         // A postmaster that crashed itself, or was killed, leaves postmaster.pid behind. After a crash of another
         // process during the shutdown, such as a failed shutdown checkpoint, the postmaster exits with code 1, but it
         // removes postmaster.pid as on every exit.
-        if (abnormal) {
-          await scenario.writeLog(
-            "2026-12-11 10:00:00.000 UTC [4242] LOG:  abnormal database system shutdown",
-          );
+        if (abnormal !== undefined) {
+          await scenario.writeLog("2026-12-11 10:00:00.000 UTC [4242] " + abnormal);
           await scenario.writeLog(
             "2026-12-11 10:00:00.001 UTC [4242] LOG:  database system is shut down",
           );
@@ -213,7 +216,7 @@ test("reports an unknown status when a crash ends its own shutdown, also without
     }, async scenario => {
       await ready(scenario);
       assert.deepEqual(await scenario.server.stop(1000), unknown,
-        abnormal ? "abnormal shutdown" : "postmaster.pid left behind");
+        abnormal ?? "postmaster.pid left behind");
     });
   }
 });

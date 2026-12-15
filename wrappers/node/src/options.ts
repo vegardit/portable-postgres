@@ -15,6 +15,12 @@ import { hasControlCharacter, isRecord } from "./util.ts";
 /** The loopback addresses that the server may listen on. */
 export type LoopbackHost = "127.0.0.1" | "::1";
 
+/** The bundled libraries that work only when the server loads them at its start. */
+export type PreloadLibrary = "timescaledb" | "pg_textsearch" | "pg_cron" | "pg_stat_statements";
+
+/** A value of `settings`. The wrapper writes every value in single quotes, and booleans as `on` or `off`. */
+export type SettingValue = string | number | boolean;
+
 export interface StartOptions {
   /**
    * The extracted installation to run: its root directory, or the result of `openInstallation`. Either way the start
@@ -38,8 +44,41 @@ export interface StartOptions {
    * ready-made hash: `md5` followed by 32 lowercase hex digits, or anything that starts with `SCRAM-SHA-256$`.
    */
   readonly password?: string | undefined;
-  /** Created after the start unless it is `"postgres"`. Default `"postgres"`. At most 63 bytes, no control characters. */
+  /**
+   * Created after the start unless it is `"postgres"`. Default `"postgres"`. At most 63 bytes, no control characters,
+   * and only ASCII with a `locale.encoding` other than UTF-8 and SQL_ASCII.
+   */
   readonly database?: string | undefined;
+  /**
+   * Libraries that the server loads at its start (`shared_preload_libraries`), in this order. The start creates no
+   * extension: run `CREATE EXTENSION` in each database that uses one. With `"timescaledb"` its telemetry is off. With
+   * `"pg_cron"` its jobs belong to the database of the option `database`, which the start creates only after the server
+   * runs, so pg_cron's launcher may log once that the database does not exist before it connects; the jobs run in
+   * background workers. With either of the two, `max_worker_processes` is 16 instead of PostgreSQL's 8, because their
+   * workers would otherwise leave none for parallel queries. `settings` can change these defaults
+   * (`cron.database_name`, `cron.use_background_workers`, `max_worker_processes`), but not the telemetry. The other
+   * bundled extensions need no preload. Default: none.
+   */
+  readonly preload?: readonly PreloadLibrary[] | undefined;
+  /**
+   * Further server settings, which the wrapper writes to the instance's own configuration file after its defaults, so
+   * that they override them. Settings are trusted like the SQL that you run as superuser: never pass input that you
+   * do not trust. A name consists of ASCII letters, digits and `_`, does not start with a digit, and may have a second
+   * such part after a `.`; letter case does not matter, as in PostgreSQL, so two names that differ only in it are
+   * refused. A value is a string without control characters, a finite number, or a boolean. Refused, because the
+   * wrapper relies on them or an option sets them: `listen_addresses`, `port`, `unix_socket_directories`,
+   * `unix_socket_permissions`, `hba_file`, `ident_file`, `data_directory`, `config_file`, `external_pid_file`,
+   * `password_encryption` other than `scram-sha-256`, `shared_preload_libraries` (use `preload`), `fsync` (use
+   * `durability`), `timescaledb.telemetry_level`, `logging_collector`, `log_destination` other than `stderr`,
+   * `log_error_verbosity = terse`, `log_min_messages` set to `fatal` or `panic`, and the directives `include`,
+   * `include_dir` and `include_if_exists`. For TLS, set `ssl` to `true` and `ssl_cert_file` and `ssl_key_file` to
+   * absolute paths of your certificate and key; on Linux and macOS the key needs mode `0600`. The server then accepts
+   * connections with and without TLS, and the wrapper's own clients connect without it. On Windows, keep file paths in
+   * settings ASCII: PostgreSQL itself opens some of them, such as the key's, in the system's ANSI code page, and the
+   * start then fails. The wrapper's own connections set back session settings that could break them, such as
+   * `statement_timeout`, `session_preload_libraries` and `search_path`; your connections keep them.
+   */
+  readonly settings?: Readonly<Record<string, SettingValue>> | undefined;
   /** Default `"disposable"`: `fsync = off`, so a crash of the host can lose the data. `"durable"` keeps PostgreSQL's default. */
   readonly durability?: "disposable" | "durable" | undefined;
   /** How initdb creates the cluster. Default: UTF-8, locale C, the builtin provider with its locale C.UTF-8. */
@@ -96,7 +135,10 @@ export interface StartOptions {
 }
 
 export interface LocaleOptions {
-  /** A PostgreSQL encoding name, which PostgreSQL reads in any letter case. Default `"utf8"`. */
+  /**
+   * A PostgreSQL encoding name, which PostgreSQL reads in any letter case. Default `"utf8"`. With any other encoding
+   * but `"SQL_ASCII"`, the option `database` and the values of `settings` must be ASCII.
+   */
   readonly encoding?: string | undefined;
   /** initdb's `--locale`, the operating system locale of the cluster. Default `"C"`. */
   readonly locale?: string | undefined;
@@ -136,6 +178,9 @@ export interface StartConfig {
   readonly user: string;
   readonly password: string;
   readonly database: string;
+  readonly preload: readonly PreloadLibrary[];
+  /** The caller's settings in their order, with names in lowercase. */
+  readonly settings: ReadonlyArray<readonly [name: string, value: SettingValue]>;
   readonly durability: "disposable" | "durable";
   readonly locale: {
     readonly encoding: string;
@@ -164,6 +209,8 @@ const optionNames: ReadonlySet<string> = new Set([
   "user",
   "password",
   "database",
+  "preload",
+  "settings",
   "durability",
   "locale",
   "directory",
@@ -205,13 +252,31 @@ export function startConfig(given: unknown): StartConfig {
     throw new TypeError("onLog must be a function.");
   }
   const callback = onLog as StartConfig["onLog"];
+  const database = nameOption(options["database"], "database") ?? "postgres";
+  const settings = settingsOption(options["settings"]);
+  if (!keepsUtf8(locale.encoding)) {
+    // The server takes the bytes of its configuration file, and of the database name in a connection request, as text
+    // in its own encoding. Both are UTF-8, so a setting would arrive garbled, and clients could not reach the database.
+    const texts = settings.flatMap(([name, value]): Array<[string, string]> =>
+      typeof value === "string" ? [[`Setting ${JSON.stringify(name)}`, value]] : []
+    );
+    for (const [label, text] of [["database", database] as const, ...texts]) {
+      if (nonAscii.test(text)) {
+        throw new TypeError(
+          `${label} must be ASCII with the encoding ${JSON.stringify(locale.encoding)}.`,
+        );
+      }
+    }
+  }
   return {
     installationRoot,
     host: oneOf(options["host"], ["127.0.0.1", "::1"], "host") ?? "127.0.0.1",
     port: portOption(options["port"]),
     user: userOption(options["user"]) ?? "postgres",
     password: passwordOption(options["password"]) ?? randomBytes(32).toString("base64url"),
-    database: nameOption(options["database"], "database") ?? "postgres",
+    database,
+    preload: preloadOption(options["preload"]),
+    settings,
     durability: oneOf(options["durability"], ["disposable", "durable"], "durability")
       ?? "disposable",
     locale,
@@ -285,6 +350,142 @@ function localeOption(value: unknown): StartConfig["locale"] {
   };
 }
 
+const nonAscii = /[\u0080-\u{10FFFF}]/u;
+
+/**
+ * Whether a server with this encoding keeps UTF-8 text as it is: with UTF-8, also under PostgreSQL's other name for it,
+ * and with SQL_ASCII, which converts nothing. PostgreSQL compares the names without letter case and punctuation.
+ */
+function keepsUtf8(encoding: string): boolean {
+  return ["utf8", "unicode", "sqlascii"].includes(
+    encoding.replaceAll(/[^A-Za-z0-9]/g, "").toLowerCase(),
+  );
+}
+
+const preloadLibraries: readonly PreloadLibrary[] = [
+  "timescaledb",
+  "pg_textsearch",
+  "pg_cron",
+  "pg_stat_statements",
+];
+
+function preloadOption(value: unknown): readonly PreloadLibrary[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new TypeError("preload must be an array of library names.");
+  const libraries: PreloadLibrary[] = [];
+  for (const item of value as unknown[]) {
+    const library = preloadLibraries.find(name => name === item);
+    if (library === undefined) {
+      throw new TypeError(
+        `preload must name only ${preloadLibraries.map(name => JSON.stringify(name)).join(", ")}.`,
+      );
+    }
+    if (libraries.includes(library)) throw new TypeError(`preload names "${library}" twice.`);
+    libraries.push(library);
+  }
+  return libraries;
+}
+
+/**
+ * The names of PostgreSQL's configuration files, without the non-ASCII letters and the `$` that PostgreSQL also
+ * accepts after the first character.
+ */
+const settingName = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?$/;
+
+/** The settings that the caller may not set, by their lowercase names, with the reason that the error gives. */
+const refusedSettings: ReadonlyMap<string, string> = new Map([
+  ["listen_addresses", "use the option host"],
+  ["port", "use the option port"],
+  ["unix_socket_directories", "clients connect only over TCP"],
+  ["unix_socket_permissions", "clients connect only over TCP"],
+  ["hba_file", "the wrapper's pg_hba.conf admits only password logins from the loopback address"],
+  ["ident_file", "the wrapper's pg_hba.conf admits only password logins from the loopback address"],
+  ["data_directory", "the wrapper owns the instance directory"],
+  ["config_file", "the wrapper owns the instance directory"],
+  ["external_pid_file", "the wrapper owns the instance directory"],
+  ["shared_preload_libraries", "use the option preload"],
+  ["fsync", "use the option durability"],
+  ["timescaledb.telemetry_level", "the wrapper keeps TimescaleDB's telemetry off"],
+  ["logging_collector", "the server's output must reach server.log and onLog"],
+  ["include", "it is a directive that reads another file"],
+  ["include_dir", "it is a directive that reads other files"],
+  ["include_if_exists", "it is a directive that reads another file"],
+]);
+
+/**
+ * The settings that the caller may set only to some values, with a pattern that matches every spelling of them that the
+ * wrapper accepts. A spelling outside the pattern is refused even if PostgreSQL would read it as an accepted value.
+ */
+const restrictedSettings: ReadonlyMap<string, { pattern: RegExp; reason: string }> = new Map([
+  // PostgreSQL ignores the letter case of the value, but does not trim it.
+  ["password_encryption", {
+    pattern: /^scram-sha-256$/i,
+    reason: "must be scram-sha-256, the only method that pg_hba.conf and the clients accept",
+  }],
+  // A list that PostgreSQL splits at commas, trimming spaces and ignoring letter case. Tabs are control characters,
+  // which every value refuses.
+  ["log_destination", {
+    pattern: /^ *stderr *(?:, *stderr *)*$/i,
+    reason: "must be stderr, the output that reaches server.log and onLog",
+  }],
+  // The wrapper finds a taken port by a hint, which terse messages leave out, of a message of the level LOG. On Windows
+  // it finds an abnormal shutdown by another message of that level.
+  ["log_error_verbosity", {
+    pattern: /^(?:default|verbose)$/i,
+    reason: "must be default or verbose, because the wrapper reads the hints in the server's log",
+  }],
+  ["log_min_messages", {
+    pattern: /^(?:debug[1-5]?|info|notice|warning|error|log)$/i,
+    reason: "must be log or a level below it, because the wrapper reads the server's log",
+  }],
+]);
+
+function settingsOption(value: unknown): StartConfig["settings"] {
+  if (value === undefined) return [];
+  if (!isRecord(value)) throw new TypeError("settings must be an object.");
+  const settings: Array<readonly [string, SettingValue]> = [];
+  // The caller's spelling of each lowercase name, for the error about a name given twice.
+  const given = new Map<string, string>();
+  for (const [key, setting] of Object.entries(value)) {
+    const label = "Setting " + JSON.stringify(key);
+    // Checked before the conversion to lowercase, which turns the Kelvin sign into an ASCII k.
+    if (!settingName.test(key)) {
+      throw new TypeError(
+        `${label} is no setting name: ASCII letters, digits and _, not starting with a digit, and at most one dot.`,
+      );
+    }
+    // PostgreSQL ignores the letter case of names, so the other checks compare them in lowercase.
+    const name = key.toLowerCase();
+    const earlier = given.get(name);
+    if (earlier !== undefined) {
+      const other = JSON.stringify(earlier);
+      throw new TypeError(
+        `${label} and ${other} name the same setting; PostgreSQL ignores letter case.`,
+      );
+    }
+    given.set(name, key);
+    const refused = refusedSettings.get(name);
+    if (refused !== undefined) throw new TypeError(`${label} is refused: ${refused}.`);
+    const checked = settingValue(setting, label);
+    const restricted = restrictedSettings.get(name);
+    if (restricted !== undefined
+      && (typeof checked !== "string" || !restricted.pattern.test(checked)))
+    {
+      throw new TypeError(`${label} ${restricted.reason}.`);
+    }
+    settings.push([name, checked]);
+  }
+  return settings;
+}
+
+function settingValue(value: unknown, label: string): SettingValue {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  // An empty text is a value of its own, for example an empty search_path.
+  if (typeof value === "string") return checkedText(value, label);
+  throw new TypeError(`${label} must be a string, a finite number or a boolean.`);
+}
+
 /** The deadlines that apply where the caller gives none. */
 export const defaultTimeouts = {
   initdb: 60_000,
@@ -348,7 +549,7 @@ function userOption(value: unknown): string | undefined {
   // On Windows the name reaches initdb and psql as a program argument, which Windows converts to the ANSI code
   // page; only ASCII survives that in every code page.
   if (user !== undefined && process.platform === "win32"
-    && /[\u0080-\u{10FFFF}]/u.test(user))
+    && nonAscii.test(user))
   {
     throw new TypeError(
       "user must be ASCII on Windows, where PostgreSQL's programs receive it in the ANSI code page.",
@@ -396,10 +597,15 @@ function textOption(value: unknown, label: string): string | undefined {
   if (typeof value !== "string" || value === "") {
     throw new TypeError(`${label} must be a non-empty string.`);
   }
+  return checkedText(value, label);
+}
+
+/** Refuses a text that would not reach a file or a program unchanged. */
+function checkedText(value: string, label: string): string {
   if (hasControlCharacter(value)) {
     throw new TypeError(`${label} must not contain control characters.`);
   }
-  // UTF-8 encoding turns an unpaired surrogate into U+FFFD, so the server would see another name or password.
+  // UTF-8 encoding turns an unpaired surrogate into U+FFFD, so the server would see another name, password or value.
   if (!value.isWellFormed()) {
     throw new TypeError(`${label} must be valid Unicode, without an unpaired surrogate.`);
   }
