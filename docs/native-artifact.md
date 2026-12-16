@@ -319,9 +319,11 @@ The installer extracts a release archive once into a cache, and every later star
 
 ### Installation steps
 
-1. **Check the archive.** The size and the SHA-256 must match those in the npm package
-   `@vegardit/portable-postgres-binaries`.
-   No entry is read before that.
+1. **Check the archive.** Its SHA-256 must match the expected one, and no entry is read before that.
+   The expected digest comes from the npm package `@vegardit/portable-postgres-binaries`,
+   or from the caller for an archive of their own.
+   Where the archive comes from makes no difference: an npm package, a download or a file.
+   It may have at most 256 MiB.
 2. **Check each entry before writing it.** Only the formats described in
    [Archive and discovery](#archive-and-discovery) are accepted, and the path and link rules above apply.
    A link's target is checked only as text at this point: it must name a file of the archive.

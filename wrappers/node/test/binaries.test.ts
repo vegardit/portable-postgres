@@ -10,6 +10,7 @@
  * starts at the wrapper's own place in `node_modules`. Run `pnpm build` first.
  */
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -17,7 +18,10 @@ import { binariesRange, supportedMajors } from "../src/compatibility.ts";
 import { InstallError } from "../src/errors.ts";
 import { installPostgres } from "../src/install.ts";
 import { hostTarget } from "../src/platform.ts";
+import { serve } from "./archive-server.ts";
+import { packInstallation } from "./archives.ts";
 import { createProject, type Project } from "./consumer.ts";
+import { createFixture } from "./fixtures.ts";
 
 const binaries = "@vegardit/portable-postgres-binaries";
 const platformPackage = "@vegardit/portable-postgres-" + hostTarget();
@@ -128,11 +132,83 @@ test("refuses packages that are missing, broken or of another version", async ()
       const { name, message } = await failure(project);
       assert.equal(name, "InstallError", `${what}: ${message}`);
       assert.match(message, expected, what);
-      // An option that this version of the wrapper refuses would be bad advice.
-      assert.doesNotMatch(message, /\bsource\b|\boffline\b/, what);
+      // Another source helps only when a package is missing.
+      assert.equal(message.includes("install option source"), message.includes("is not installed"),
+        what);
     } finally {
       await project.remove();
     }
+  }
+});
+
+test("takes the archive from the source that the caller names, whatever else is installed", async () => {
+  const fixture = await createFixture();
+  let project: Project | undefined;
+  try {
+    const bytes = await packInstallation(fixture.root, hostTarget());
+    const path = join(fixture.root, "archive");
+    await writeFile(path, bytes);
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    let found = false;
+    await using server = await serve(response => {
+      if (found) response.end(bytes);
+      else response.writeHead(404).end();
+    });
+    project = await createProject({ path, url: server.url, sha256, size: bytes.length });
+    const { run, directory, binariesPackage } = project;
+    const install = async (options: unknown): Promise<string> => {
+      const { code, stdout, output } = await run(`
+        import { installPostgres } from "@vegardit/portable-postgres";
+        console.log(await installPostgres(${
+          JSON.stringify(options)
+        }).then(({ root }) => root, String));
+      `);
+      assert.equal(code, 0, output);
+      return stdout.trim();
+    };
+    const entry = (cache: string): string =>
+      join(directory, cache, "installations", `${hostTarget()}-${sha256}`);
+    const download = { source: "download", cacheDirectory: "downloaded" };
+
+    // The archive of the platform package would do, but the caller asked for the download.
+    assert.match(await install(download), /cannot be installed\.\n- \S+ answers with status 404$/);
+    assert.equal(server.requests(), 1);
+    assert.match(await install({ ...download, offline: true }), /the option offline forbids it/);
+    await rm(project.platformPackage, { recursive: true });
+    const missing = /which holds PostgreSQL for this host, is not installed/;
+    const advice = /the install option source: "download"/;
+    const standard = await install({ cacheDirectory: "standard" });
+    assert.match(standard, missing);
+    assert.match(standard, advice);
+    const forbidden = await install({ cacheDirectory: "standard", offline: true });
+    assert.match(forbidden, missing);
+    assert.doesNotMatch(forbidden, advice);
+    assert.equal(server.requests(), 1);
+
+    found = true;
+    assert.equal(await install(download), entry("downloaded"));
+    assert.equal(server.requests(), 2);
+    // From the cache, for which neither the server nor the platform package is needed.
+    assert.equal(await install({ ...download, offline: true }), entry("downloaded"));
+    assert.equal(await install({ cacheDirectory: "downloaded" }), entry("downloaded"));
+    assert.equal(server.requests(), 2);
+
+    const descriptor = join(binariesPackage, "descriptor.json");
+    for (const url of [undefined, "file:///hidden-file", "https://user:hidden-word@example.com/"]) {
+      await writeFile(descriptor,
+        JSON.stringify({ archives: { [hostTarget()]: { url, sha256, size: bytes.length } } }));
+      const message = await install({ source: "download", cacheDirectory: "other" });
+      assert.match(message, /cannot be used\.\n- its descriptor has no valid address for /);
+      assert.doesNotMatch(message, /hidden-/);
+    }
+    // A digest of the caller's own needs no package, so one that does not fit is no obstacle.
+    await writeFile(join(binariesPackage, "package.json"),
+      JSON.stringify({ name: binaries, version: "19.0.1" }));
+    assert.equal(await install({ source: { archive: path, sha256 }, cacheDirectory: "own" }),
+      entry("own"));
+  } finally {
+    await project?.remove();
+    await fixture.remove();
   }
 });
 

@@ -12,6 +12,8 @@
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { maxArchiveSize } from "./archive.ts";
+import { httpUrl } from "./download.ts";
 import type { Installation } from "./installation.ts";
 import { hasControlCharacter, isRecord } from "./util.ts";
 
@@ -24,7 +26,42 @@ export type PreloadLibrary = "timescaledb" | "pg_textsearch" | "pg_cron" | "pg_s
 /** A value of `settings`. The wrapper writes every value in single quotes, and booleans as `on` or `off`. */
 export type SettingValue = string | number | boolean;
 
+/**
+ * Where an installation's archive comes from:
+ *
+ * - `"package"`: the platform package that the package manager installed with `@vegardit/portable-postgres-binaries`.
+ * - `"download"`: the same archive, downloaded from the address that the binaries package names.
+ * - `archive`: the path of a release archive. A relative path counts from the working directory at the time of the call.
+ * - `url`: the `http:` or `https:` address of a release archive, without a login in it. `size`, its number of bytes, is
+ *   optional: a file of another size is refused, before the download when the server announces its size.
+ *
+ * `sha256` is the SHA-256 of the whole archive, as 64 hex digits. It is the only proof that the archive is the one that you
+ * want, so take it from a place that you trust: a digest from the same place as the archive proves nothing. Plain HTTP
+ * is then safe too, but everyone on the way can read the address. An archive may have at most 256 MiB.
+ */
+export type InstallSource =
+  | "package"
+  | "download"
+  | { readonly archive: string; readonly sha256: string }
+  | { readonly url: string; readonly sha256: string; readonly size?: number | undefined };
+
 export interface InstallOptions {
+  /**
+   * Where the archive comes from when the cache does not have its installation yet. Default `"package"`. Nothing is
+   * downloaded unless this option asks for it, also when the platform package is missing.
+   *
+   * A download uses Node's own network settings, which Node reads at its start: for a proxy, set
+   * `NODE_USE_ENV_PROXY=1` beside `HTTPS_PROXY`, and for a company's own certificates `NODE_EXTRA_CA_CERTS`. It is tried
+   * up to three times. When it is aborted or fails while a server or proxy does not answer at all, the call still
+   * rejects at once, but the open connection can keep the process alive, behind a proxy without a limit.
+   */
+  readonly source?: InstallSource | undefined;
+  /**
+   * Forbids every download: a call that would need one rejects. What is in the cache, an npm package or a file works as
+   * usual. Default: the environment variable `PORTABLE_POSTGRES_OFFLINE`, which is off when it is missing, empty, `0` or
+   * `false` in any letter case, and on with any other value.
+   */
+  readonly offline?: boolean | undefined;
   /**
    * Where extracted installations are kept for later starts, about 120 MB for each release. Default: the environment
    * variable `PORTABLE_POSTGRES_CACHE`, else `$XDG_CACHE_HOME/portable-postgres` or `~/.cache/portable-postgres` on
@@ -41,10 +78,10 @@ export interface InstallOptions {
    */
   readonly cacheDirectory?: string | undefined;
   /**
-   * Deadline in milliseconds for waiting for another process that installs the same release, checking the archive and
-   * extracting it, at most 2147483647. Default 300000. Keep it well above 30 seconds: a lock that a killed installer
-   * left, for example in another container, can take that long to count as abandoned, and with a shorter deadline every
-   * call would then fail.
+   * Deadline in milliseconds for waiting for another process that installs the same release, downloading the archive,
+   * checking and extracting it, at most 2147483647. Default 300000, which is enough for a download from about
+   * 1.5 Mbit/s on. Keep it well above 30 seconds: a lock that a killed installer left, for example in another container,
+   * can take that long to count as abandoned, and with a shorter deadline every call would then fail.
    */
   readonly timeout?: number | undefined;
   /**
@@ -208,8 +245,20 @@ export interface StartTimeouts {
   readonly stop?: number | undefined;
 }
 
+/** The checked source of an installation. */
+export type SourceConfig = "package" | "download" | {
+  /** The absolute path or the address of the archive. */
+  readonly from: string | URL;
+  /** 64 lowercase hex digits. */
+  readonly sha256: string;
+  readonly size: number | undefined;
+};
+
 /** The checked options of an installation. */
 export interface InstallConfig {
+  readonly source: SourceConfig;
+  /** What the caller chose; the default depends on the environment at the time of the call. */
+  readonly offline: boolean | undefined;
   /** The directory that the caller chose; the default depends on the environment at the time of the call. */
   readonly cacheDirectory: string | undefined;
   readonly timeout: number;
@@ -274,7 +323,14 @@ const localeNames: ReadonlySet<string> = new Set([
   "builtinLocale",
   "icuLocale",
 ]);
-const installNames: ReadonlySet<string> = new Set(["cacheDirectory", "timeout"]);
+const installNames: ReadonlySet<string> = new Set([
+  "source",
+  "offline",
+  "cacheDirectory",
+  "timeout",
+]);
+const urlSourceNames: ReadonlySet<string> = new Set(["url", "sha256", "size"]);
+const fileSourceNames: ReadonlySet<string> = new Set(["archive", "sha256"]);
 /** Those of `installPostgres`; a start has a signal of its own. */
 const standaloneInstallNames: ReadonlySet<string> = new Set([...installNames, "signal"]);
 const timeoutNames: ReadonlySet<string> = new Set(["initdb", "startup", "bootstrap", "stop"]);
@@ -378,9 +434,55 @@ function installOption(value: unknown, names = installNames): InstallConfig {
   const options = value ?? {};
   refuseUnknown(options, names, "install option");
   return {
+    source: sourceOption(options["source"]),
+    offline: booleanOption(options["offline"], "offline"),
     cacheDirectory: textOption(options["cacheDirectory"], "cacheDirectory"),
     timeout: millisecondsOption(options["timeout"], "timeout") ?? defaultInstallTimeout,
   };
+}
+
+function sourceOption(value: unknown): SourceConfig {
+  if (value === undefined || value === "package") return "package";
+  if (value === "download") return "download";
+  if (!isRecord(value) || (value["url"] === undefined && value["archive"] === undefined)) {
+    throw new TypeError(
+      'source must be "package", "download", or an object with sha256 and either archive or url.',
+    );
+  }
+  const remote = value["url"] !== undefined;
+  refuseUnknown(value, remote ? urlSourceNames : fileSourceNames, "source option");
+  const sha256 = value["sha256"];
+  if (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/i.test(sha256)) {
+    throw new TypeError("source.sha256 must be the SHA-256 of the archive, as 64 hex digits.");
+  }
+  return {
+    from: remote
+      ? urlOption(value["url"], "source.url")
+      : resolve(textOption(value["archive"], "source.archive") ?? ""),
+    sha256: sha256.toLowerCase(),
+    size: sizeOption(value["size"], "source.size"),
+  };
+}
+
+function urlOption(value: unknown, label: string): URL {
+  const url = httpUrl(value);
+  // Without the address, in which a password may stand.
+  if (url === undefined) {
+    throw new TypeError(`${label} must be an http: or https: address without a login.`);
+  }
+  return url;
+}
+
+function sizeOption(value: unknown, label: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1
+    || value > maxArchiveSize)
+  {
+    throw new TypeError(
+      `${label} must be the archive's number of bytes, at most ${maxArchiveSize}.`,
+    );
+  }
+  return value;
 }
 
 function signalOption(value: unknown): AbortSignal | undefined {

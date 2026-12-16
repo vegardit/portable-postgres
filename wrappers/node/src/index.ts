@@ -26,6 +26,7 @@ export {
 export type { ConnectionConfig, PostgresInstance } from "./instance.ts";
 export type {
   InstallOptions,
+  InstallSource,
   LocaleOptions,
   LoopbackHost,
   PreloadLibrary,

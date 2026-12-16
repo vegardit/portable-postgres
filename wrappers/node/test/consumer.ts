@@ -11,9 +11,18 @@
  * package has the real resolver; its other files, and the platform package, are written here, because the script that
  * makes the real packages needs the archives of every target.
  */
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
-import { cp, link, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  cp,
+  link,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,21 +34,35 @@ const resolver = fileURLToPath(new URL("../../../binaries/npm/index.js", import.
 export interface ProjectArchive {
   /** The archive's file, or `undefined` for a project without the platform package. */
   readonly path?: string | undefined;
+  /** Where the descriptor says that the archive can be downloaded. */
+  readonly url?: string | undefined;
   readonly sha256: string;
   readonly size: number;
 }
+
+export interface RunResult {
+  readonly code: number | null;
+  readonly signal: string | null;
+  readonly stdout: string;
+  /** Standard output and standard error. */
+  readonly output: string;
+}
+
+export interface RunningProgram {
+  readonly child: ChildProcess;
+  readonly result: Promise<RunResult>;
+}
+
+type Environment = Readonly<Record<string, string>>;
 
 export interface Project {
   readonly directory: string;
   readonly binariesPackage: string;
   readonly platformPackage: string;
   /** Runs a module's source as the project's own code, with the project as the working directory. */
-  readonly run: (source: string, environment?: Readonly<Record<string, string>>) => Promise<{
-    readonly code: number | null;
-    readonly stdout: string;
-    /** Standard output and standard error. */
-    readonly output: string;
-  }>;
+  readonly run: (source: string, environment?: Environment) => Promise<RunResult>;
+  /** Starts the wrapper's command with the project as the working directory. */
+  readonly command: (args: readonly string[], environment?: Environment) => RunningProgram;
   readonly remove: () => Promise<void>;
 }
 
@@ -84,7 +107,7 @@ async function fillProject(
     },
   });
   await write(join(binariesPackage, "descriptor.json"), {
-    archives: { [target]: { sha256: archive.sha256, size: archive.size } },
+    archives: { [target]: { url: archive.url, sha256: archive.sha256, size: archive.size } },
   });
   if (archive.path !== undefined) {
     await mkdir(platformPackage);
@@ -98,32 +121,45 @@ async function fillProject(
     await link(archive.path, copy).catch(() => cp(archive.path ?? "", copy));
   }
   await write(join(directory, "package.json"), { name: "project", type: "module" });
+  const { bin } = JSON.parse(await readFile(join(wrapper, "package.json"), "utf8")) as {
+    bin: Record<string, string>;
+  };
+  const start = (args: readonly string[], environment: Environment = {}): RunningProgram => {
+    const child = spawn(process.execPath, args, {
+      cwd: directory,
+      env: { ...process.env, ...environment },
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 5 * 60_000,
+      windowsHide: true,
+    });
+    let stdout = "";
+    let output = "";
+    child.stdout.setEncoding("utf8").on("data", (text: string) => {
+      stdout += text;
+      output += text;
+    });
+    child.stderr.setEncoding("utf8").on("data", (text: string) => {
+      output += text;
+    });
+    const result = once(child, "close").then(([code, signal]): RunResult => ({
+      code: code as number | null,
+      signal: signal as string | null,
+      stdout,
+      output,
+    }));
+    return { child, result };
+  };
   return {
     directory,
     binariesPackage,
     platformPackage,
-    run: async (source, environment = {}) => {
+    run: async (source, environment) => {
       const script = join(directory, "main.js");
       await writeFile(script, source);
-      const child = spawn(process.execPath, [script], {
-        cwd: directory,
-        env: { ...process.env, ...environment },
-        stdio: ["ignore", "pipe", "pipe"],
-        timeout: 5 * 60_000,
-        windowsHide: true,
-      });
-      let stdout = "";
-      let output = "";
-      child.stdout.setEncoding("utf8").on("data", (text: string) => {
-        stdout += text;
-        output += text;
-      });
-      child.stderr.setEncoding("utf8").on("data", (text: string) => {
-        output += text;
-      });
-      const [code] = await once(child, "close") as [number | null];
-      return { code, stdout, output };
+      return start([script], environment).result;
     },
+    command: (args, environment) =>
+      start([join(wrapper, bin["portable-postgres"] ?? ""), ...args], environment),
     remove: () => rm(directory, { recursive: true, force: true, maxRetries: 5 }),
   };
 }

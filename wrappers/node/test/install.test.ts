@@ -13,9 +13,10 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { utimesSync } from "node:fs";
+import { createReadStream, readdirSync, utimesSync } from "node:fs";
 import {
   chmod,
+  cp,
   mkdir,
   mkdtemp,
   readdir,
@@ -24,13 +25,16 @@ import {
   rm,
   stat,
   symlink,
+  truncate,
   utimes,
   writeFile,
 } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { after, before, describe, mock, test } from "node:test";
+import { after, before, describe, mock, test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { inspect } from "node:util";
+import { maxArchiveSize } from "../src/archive.ts";
 import type { TrustedArchive } from "../src/binaries.ts";
 import {
   cacheDirectoryProblem,
@@ -41,9 +45,15 @@ import {
   longestWindowsCache,
 } from "../src/cache.ts";
 import { InstallError } from "../src/errors.ts";
-import { installArchive, type InstallHooks, installPostgres } from "../src/install.ts";
+import {
+  downloadBan,
+  installArchive,
+  type InstallHooks,
+  installPostgres,
+} from "../src/install.ts";
 import { hostTarget } from "../src/platform.ts";
 import { startPostgres } from "../src/start.ts";
+import { type ArchiveServer, serve } from "./archive-server.ts";
 import { packInstallation } from "./archives.ts";
 import { createProject } from "./consumer.ts";
 import { createFixture, type Fixture } from "./fixtures.ts";
@@ -94,13 +104,14 @@ const quick: CacheTimings = { heartbeat: 20, abandonedAfter: 300, poll: 10 };
 async function install(
   cacheDirectory: string,
   from: TrustedArchive = archive,
-  { timeout = 30_000, signal, ...hooks }: InstallHooks & {
+  { timeout = 30_000, signal, offline, ...hooks }: InstallHooks & {
     timeout?: number;
     signal?: AbortSignal;
+    offline?: string;
   } = {},
 ): Promise<string> {
   const location = { path: cacheDirectory, named: true };
-  const opened = await installArchive(from, { location, timeout }, signal, {
+  const opened = await installArchive(from, { location, timeout, offline }, signal, {
     timings: quick,
     ...hooks,
   });
@@ -191,6 +202,18 @@ test("trusts a cache directory of the user or root that not everybody can write 
   assert.equal(cacheDirectoryProblem(facts(0, 0o777), undefined), undefined);
 });
 
+test("forbids downloads by the option, else by the variable, whose typing errors count as yes", () => {
+  const variable = (value: string): string | undefined =>
+    downloadBan(undefined, { PORTABLE_POSTGRES_OFFLINE: value });
+  assert.equal(downloadBan(undefined, {}), undefined);
+  for (const off of ["", "0", "false", "FALSE"]) assert.equal(variable(off), undefined, off);
+  for (const on of ["1", "true", "no", "off", " "]) {
+    assert.match(variable(on) ?? "", /variable PORTABLE_POSTGRES_OFFLINE$/, on);
+  }
+  assert.equal(downloadBan(false, { PORTABLE_POSTGRES_OFFLINE: "1" }), undefined);
+  assert.match(downloadBan(true, {}) ?? "", /option offline$/);
+});
+
 describe("the installer", () => {
   test("extracts an archive once, and then needs neither the archive nor a writable cache", async () => {
     const cache = newCache();
@@ -237,6 +260,10 @@ describe("the installer", () => {
     await writeFile(library, "changed");
     const damaged = await trusted("damaged", await packInstallation(fixture.root, target));
     await writeFile(library, content);
+    const tooLarge = await trusted("too-large", Buffer.from("x"));
+    await truncate(tooLarge.path, maxArchiveSize + 1);
+    const otherFormat = await trusted("other",
+      await packInstallation(fixture.root, posix ? "windows-x64" : "linux-x64-glibc"));
     const list: Array<[string, TrustedArchive, RegExp]> = [
       [
         "another digest",
@@ -251,6 +278,13 @@ describe("the installer", () => {
         { ...await trusted("short", Buffer.from("x")), size: 2 },
         /it has 1 bytes, expected are 2/,
       ],
+      // Whoever names the size, because the whole file would be in memory.
+      ...[undefined, maxArchiveSize + 1].map((size): [string, TrustedArchive, RegExp] => [
+        `a file above the limit, expected ${size}`,
+        { ...tooLarge, size },
+        /it has 268435457 bytes, allowed are at most 268435456/,
+      ]),
+      ["the other format", otherFormat, /it is a \.\S+ archive, but \S+ needs a \.\S+ archive/],
       ["a missing file", { ...archive, locate: () => join(parent, "missing") }, /ENOENT/],
       ["a directory", { ...archive, locate: () => join(parent, "directory") }, /is not a file/],
       // A trusted digest does not make an archive readable or compatible.
@@ -279,6 +313,21 @@ describe("the installer", () => {
     await assert.rejects(install(cache, { ...archive, sha256: otherDigest }),
       refusal(/expected is/));
     assert.deepEqual(await contents(cache), installed());
+  });
+
+  test("installs an archive of the caller's own, for which it needs only the digest", async () => {
+    const cacheDirectory = newCache();
+    const path = join(parent, "own");
+    await cp(archive.path, path);
+    const source = { archive: path, sha256: archive.sha256.toUpperCase() };
+    const { root } = await installPostgres({ source, cacheDirectory });
+    assert.equal(root, join(cacheDirectory, "installations", entryName()));
+    await rm(path);
+    assert.equal((await installPostgres({ source, cacheDirectory })).root, root);
+    const other = { archive: archive.path, sha256: "0".repeat(64) };
+    await assert.rejects(installPostgres({ source: other, cacheDirectory }),
+      refusal(new RegExp(`its SHA-256 is ${archive.sha256}, expected is 0{64}`)));
+    assert.deepEqual(await contents(cacheDirectory), installed());
   });
 
   test("reports an entry that does not open, and leaves it as it is", async () => {
@@ -606,6 +655,156 @@ describe("the installer", () => {
     assert.deepEqual(await contents(cache), installed());
   });
 
+  describe("with a download", () => {
+    let bytes: Buffer;
+    before(async () => {
+      bytes = await readFile(archive.path);
+    });
+    const at = ({ url }: ArchiveServer): TrustedArchive => ({
+      ...archive,
+      locate: () => new URL(url),
+    });
+
+    test("installs the same entry as from a file, and needs no server for it afterwards", async () => {
+      const cache = newCache();
+      const source = { url: "", sha256: archive.sha256 };
+      {
+        await using server = await serve(response => response.end(bytes));
+        source.url = server.url;
+        const { root } = await installPostgres({ source, cacheDirectory: cache, offline: false });
+        assert.equal(root, join(cache, "installations", entryName()));
+        assert.equal(server.requests(), 1);
+      }
+      const { root } = await installPostgres({ source, cacheDirectory: cache, offline: true });
+      assert.equal(await install(cache), root);
+      assert.deepEqual(await contents(cache), installed());
+    });
+
+    test("refuses another archive, without showing more of the address than needed", async () => {
+      await using server = await serve(response => response.end("x".repeat(bytes.length)));
+      const cache = newCache();
+      await assert.rejects(install(cache, at(server)), (error: unknown) => {
+        refusal(/its SHA-256 is [0-9a-f]{64}, expected is [0-9a-f]{64}$/)(error);
+        assert.match(String(error), /The archive http:\S+\/\.\.\.\/archive cannot be installed/);
+        assert.doesNotMatch(inspect(error, { depth: 10, showHidden: true }), /hidden-/);
+        return true;
+      });
+      assert.equal(server.requests(), 1);
+      assert.deepEqual(await contents(cache), empty);
+    });
+
+    test("asks no server when downloads are forbidden, and creates nothing", async () => {
+      await using server = await serve(response => response.end(bytes));
+      const cacheDirectory = newCache();
+      const source = { url: server.url, sha256: archive.sha256 };
+      await assert.rejects(installPostgres({ source, cacheDirectory, offline: true }),
+        refusal(
+          /because the option offline forbids it\.\n- .*not in the cache .*\n- .*beforehand/,
+        ));
+      process.env["PORTABLE_POSTGRES_OFFLINE"] = "1";
+      try {
+        await assert.rejects(installPostgres({ source, cacheDirectory }),
+          refusal(/because the variable PORTABLE_POSTGRES_OFFLINE forbids it/));
+        await assert.rejects(stat(cacheDirectory), /ENOENT/);
+        assert.equal(server.requests(), 0);
+        // A file is no download.
+        const file = { archive: archive.path, sha256: archive.sha256 };
+        await installPostgres({ source: file, cacheDirectory });
+      } finally {
+        delete process.env["PORTABLE_POSTGRES_OFFLINE"];
+      }
+    });
+
+    // Allow a busy host time to reach the server, but fail before the installer's own deadline.
+    const waitOptions = { interval: 5, timeout: 10_000 };
+    const waitForRequest = (context: TestContext, server: ArchiveServer, count: number) =>
+      context.waitFor(() => assert.equal(server.requests(), count), waitOptions);
+
+    test("stops at an abort or the deadline, and leaves nothing behind", async context => {
+      const reason = new Error("enough");
+      await using server = await serve(response => {
+        response.writeHead(200, { "content-length": bytes.length });
+        response.write("x");
+      });
+      const source = { url: server.url, sha256: archive.sha256 };
+      const calls = [
+        (cacheDirectory: string, signal: AbortSignal) =>
+          installPostgres({ source, cacheDirectory, signal }),
+        // Root may install, but not start.
+        ...process.getuid?.() === 0 ? [] : [
+          (cacheDirectory: string, signal: AbortSignal) =>
+            startPostgres({ install: { source, cacheDirectory }, signal }),
+        ],
+      ];
+      for (const [index, call] of calls.entries()) {
+        const cache = newCache();
+        const controller = new AbortController();
+        const result = call(cache, controller.signal);
+        try {
+          await Promise.race([result, waitForRequest(context, server, index + 1)]);
+        } finally {
+          controller.abort(reason);
+          await assert.rejects(result, (error: unknown) => error === reason);
+        }
+        assert.deepEqual(await contents(cache), empty);
+      }
+      const cache = newCache();
+      await assert.rejects(install(cache, at(server), { timeout: 2000 }),
+        refusal(/within 2000 ms\.\n- it was downloading the archive http:\S+\/\.\.\.\/archive$/));
+      assert.deepEqual(await contents(cache), empty);
+    });
+
+    test("downloads once for several installers, also when that takes long", async () => {
+      // Longer than a lock without a sign of life counts.
+      const timings = { ...quick, abandonedAfter: 1000 };
+      await using server = await serve(response => {
+        setTimeout(() => response.end(bytes), 2 * timings.abandonedAfter);
+      });
+      const cache = newCache();
+      const roots = await Promise.all(
+        Array.from({ length: 4 }, () => install(cache, at(server), { timings })),
+      );
+      assert.deepEqual(new Set(roots), new Set([join(cache, "installations", entryName())]));
+      assert.equal(server.requests(), 1);
+      assert.deepEqual(await contents(cache), installed());
+    });
+
+    test("lets another installer download when the first one is aborted", async context => {
+      await using server = await serve((response, count) => {
+        if (count > 1) response.end(bytes);
+      });
+      const cache = newCache();
+      const reason = new Error("enough");
+      const controller = new AbortController();
+      const other = new AbortController();
+      const first = install(cache, at(server), { signal: controller.signal });
+      let second: Promise<string> | undefined;
+      try {
+        await Promise.race([first, waitForRequest(context, server, 1)]);
+        second = install(cache, at(server), { signal: other.signal });
+        // Both installers must be active before the first releases its lock.
+        const earlyResult = await Promise.race([
+          first,
+          second,
+          // NOTE: On Node 26.13 an async check still running at timeout can restart polling.
+          context.waitFor(() => assert.equal(readdirSync(join(cache, "staging")).length, 2),
+            waitOptions),
+        ]);
+        assert.equal(earlyResult, undefined, "an installer finished before the abort");
+        controller.abort(reason);
+        await assert.rejects(first, (error: unknown) => error === reason);
+        assert.equal(await second, join(cache, "installations", entryName()));
+      } finally {
+        // A failed wait must not leave an installer running after the server closes.
+        controller.abort();
+        other.abort();
+        await Promise.allSettled([first, second]);
+      }
+      assert.equal(server.requests(), 2);
+      assert.deepEqual(await contents(cache), installed());
+    });
+  });
+
   test("lets one of several processes do the work, also after others were killed", async () => {
     const start = (cache: string, ...extra: string[]) => {
       const child = spawn(process.execPath, [
@@ -689,16 +888,31 @@ describe("a released archive in the packages of a project", {
   test("starts cold, then supervised from the cache, then without the platform package", {
     timeout: 10 * 60_000,
   }, async () => {
-    const project = await createProject({ path: given, ...pinnedRelease.archives[target] });
+    await using server = await serve(response => {
+      createReadStream(given ?? "").pipe(response);
+    });
+    const project = await createProject({
+      path: given,
+      ...pinnedRelease.archives[target],
+      url: server.url,
+    });
     try {
       const cache = join(project.directory, "cache");
-      const start = async (supervise: boolean, directory = cache): Promise<string> => {
+      const start = async (
+        supervise: boolean,
+        directory = cache,
+        source = "package",
+      ): Promise<string> => {
         const { code, stdout, output } = await project.run(
           `
             import { startPostgres } from "@vegardit/portable-postgres";
             // The strictest umask in use: the installation is then private, and must still run.
             process.umask(0o077);
-            const server = await startPostgres({ supervise: ${String(supervise)}, directory: "." });
+            const server = await startPostgres({
+              install: { source: "${source}" },
+              supervise: ${String(supervise)},
+              directory: ".",
+            });
             console.log(server.installation.root);
             await server.stop();
           `,
@@ -736,6 +950,10 @@ describe("a released archive in the packages of a project", {
       await rm(project.platformPackage, { recursive: true });
       assert.equal(await start(false), root);
       assert.equal((await stat(root)).mtimeMs, mtimeMs);
+      assert.equal(server.requests(), 0);
+      const downloaded = await start(false, join(project.directory, "downloaded"), "download");
+      assert.equal(basename(downloaded), basename(root));
+      assert.equal(server.requests(), 1);
       // The other tests' installation can be in a cache that another account has filled and this one can only read, as
       // in CI's musl containers, where root has filled it.
       const other = resolve(process.env["PORTABLE_POSTGRES_TEST_INSTALLATION"] ?? root);

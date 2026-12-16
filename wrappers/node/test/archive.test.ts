@@ -248,6 +248,13 @@ test("refuses ZIP archives that the packer does not write", async () => {
   await assert.rejects(read(renamed, "zip"), /headers of lib\/a disagree/);
 });
 
+test("names both formats when an archive has the other one", async () => {
+  await assert.rejects(read(packTar([{ name: "./", type: "5" }]), "zip"),
+    /it is a \.tar\.gz archive, but windows-x64 needs a \.zip archive/);
+  await assert.rejects(read(packZip([{ name: "lib/a" }]), "tar"),
+    /it is a \.zip archive, but \S+ needs a \.tar\.gz archive/);
+});
+
 const file = (path: string, executable = false): ArchiveEntry => ({
   path,
   kind: "file",

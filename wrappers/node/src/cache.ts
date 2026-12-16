@@ -30,11 +30,10 @@ import {
 } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { InstallError } from "./errors.ts";
 import { executableMode, fileMode } from "./extract.ts";
 import { installationPathProblem } from "./installation.ts";
-import { describeError, isRecord } from "./util.ts";
+import { describeError, isRecord, pause } from "./util.ts";
 
 const windows = process.platform === "win32";
 
@@ -130,6 +129,28 @@ export const defaultTimings: CacheTimings = { heartbeat: 5000, abandonedAfter: 3
  */
 export const longestWindowsCache = 115;
 
+/**
+ * Checks the cache without writing to it, so that a read-only one works. Resolves to its path without links, or to
+ * `undefined` when it does not exist, and rejects with `InstallError` when it must not be used.
+ */
+export async function checkCache({ path }: CacheLocation): Promise<string | undefined> {
+  await checkPath(path);
+  let cache;
+  let facts;
+  try {
+    cache = await realpath(path);
+    facts = await lstat(cache);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw unusable(path, describeError(error), error);
+  }
+  const problem = cacheDirectoryProblem(facts, process.getuid?.());
+  if (problem !== undefined) throw unusable(cache, problem);
+  // Behind a link, the path can be longer, or have characters that the link's own path does not have.
+  await checkPath(cache);
+  return cache;
+}
+
 /** A cache directory that passed the checks, and the place of one entry in it. */
 export class CacheEntry {
   /** The resolved cache directory. */
@@ -144,26 +165,10 @@ export class CacheEntry {
     this.path = join(cache, "installations", name);
   }
 
-  /**
-   * Opens the cache without writing to it, so that a read-only one works. Resolves to `undefined` when the directory
-   * does not exist, and rejects with `InstallError` when it must not be used.
-   */
+  /** Opens the cache as `checkCache` does. */
   static async open(location: CacheLocation, name: string): Promise<CacheEntry | undefined> {
-    await checkPath(location.path);
-    let cache;
-    let facts;
-    try {
-      cache = await realpath(location.path);
-      facts = await lstat(cache);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-      throw unusable(location.path, describeError(error), error);
-    }
-    const problem = cacheDirectoryProblem(facts, process.getuid?.());
-    if (problem !== undefined) throw unusable(cache, problem);
-    // Behind a link, the path can be longer, or have characters that the link's own path does not have.
-    await checkPath(cache);
-    return new CacheEntry(cache, name);
+    const cache = await checkCache(location);
+    return cache === undefined ? undefined : new CacheEntry(cache, name);
   }
 
   /** Creates what is missing of the cache, then opens it. */
@@ -378,12 +383,6 @@ function hasEnded({ pid, host }: Holder, time: number | undefined): boolean {
     // EPERM comes from a process of another account.
     return (error as NodeJS.ErrnoException).code === "ESRCH";
   }
-}
-
-/** Waits, and rejects with the signal's reason when it is aborted. */
-async function pause(milliseconds: number, signal: AbortSignal): Promise<void> {
-  await delay(milliseconds, undefined, { signal }).catch(() => {});
-  signal.throwIfAborted();
 }
 
 /** Refuses a path from which PostgreSQL could not run, which the start would otherwise find only after the install. */

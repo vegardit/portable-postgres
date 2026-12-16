@@ -6,6 +6,7 @@
  */
 
 /** Small helpers that several modules share. */
+import { setTimeout as delay } from "node:timers/promises";
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -24,6 +25,12 @@ export function describeError(error: unknown): string {
  */
 export function unlessAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   return work.finally(() => signal?.throwIfAborted());
+}
+
+/** Waits, and rejects with the signal's reason when it is aborted. */
+export async function pause(milliseconds: number, signal: AbortSignal): Promise<void> {
+  await delay(milliseconds, undefined, { signal }).catch(() => {});
+  signal.throwIfAborted();
 }
 
 /** Whether `value` contains a control character, which no name, password, path or setting may contain. */

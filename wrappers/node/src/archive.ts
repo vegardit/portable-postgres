@@ -27,12 +27,36 @@ export type ArchiveEntry =
   }
   | { readonly path: string; readonly kind: "symlink"; readonly target: string };
 
+/**
+ * The most bytes that an archive may have, about seven times as many as today's. It is in memory as a whole while it is
+ * checked and extracted, whoever names its size.
+ */
+export const maxArchiveSize = 256 * 1024 * 1024;
+
+/** Throws when an archive has more bytes than any may have, or not as many as its source says. */
+export function checkSize(size: number, expected: number | undefined): void {
+  if (size > maxArchiveSize) {
+    throw new Error(`it has ${size} bytes, allowed are at most ${maxArchiveSize}`);
+  }
+  if (expected !== undefined && size !== expected) {
+    throw new Error(`it has ${size} bytes, expected are ${expected}`);
+  }
+}
+
 /** Reads the entries of a target's archive in their order. A caller that stops early leaves nothing open. */
 export function readArchive(
   archive: Buffer,
   target: Target,
 ): AsyncIterable<ArchiveEntry> | Iterable<ArchiveEntry> {
-  return target === "windows-x64" ? readZip(archive) : readTar(archive);
+  const zip = target === "windows-x64";
+  // The archive of another platform is a likely mistake, for which the readers would only report a damaged file.
+  const [own, other, otherStart] = zip
+    ? [".zip", ".tar.gz", "\u001F\u008B"]
+    : [".tar.gz", ".zip", "PK"];
+  if (archive.toString("latin1", 0, 2) === otherStart) {
+    throw new Error(`it is a ${other} archive, but ${target} needs a ${own} archive`);
+  }
+  return zip ? readZip(archive) : readTar(archive);
 }
 
 /** The packers write names in printable ASCII only. */

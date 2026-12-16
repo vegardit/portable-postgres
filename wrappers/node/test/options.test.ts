@@ -195,6 +195,7 @@ test("checks the names that createDatabase and dropDatabase quote like the start
 });
 
 test("refuses invalid options", () => {
+  const sha256 = "0".repeat(64);
   const cases: Array<[string, unknown, RegExp]> = [
     [
       "an installation and how to install another one",
@@ -202,7 +203,47 @@ test("refuses invalid options", () => {
       /Pass either installation or install/,
     ],
     ["install that is no object", { install: "cache" }, /install must be an object/],
-    ["a source", { install: { source: "download" } }, /Unknown install option: source/],
+    ...([
+      ["an unknown word", "npm", /source must be/],
+      ["a path", "archive.tar.gz", /source must be/],
+      ["no place", { sha256 }, /source must be/],
+      ["two places", { archive: "a", url: "https://example.com/a", sha256 }, /option: archive\./],
+      ["an unknown name", { archive: "a", sha256, sha512: "" }, /Unknown source option: sha512/],
+      // Only a server can announce a size that is worth comparing early.
+      ["a size of a file", { archive: "a", sha256, size: 1 }, /Unknown source option: size/],
+      ["an empty path", { archive: "", sha256 }, /source\.archive must be a non-empty/],
+      ["no digest", { archive: "a" }, /source\.sha256 must be/],
+      ["a short digest", { archive: "a", sha256: "0".repeat(63) }, /source\.sha256 must be/],
+      ["a prefix", { archive: "a", sha256: "sha256:" + sha256 }, /source\.sha256 must be/],
+      [
+        "no text as the URL",
+        { url: new URL("https://example.com"), sha256 },
+        /source\.url must be/,
+      ],
+      ...[
+        "secret",
+        "//secret",
+        "file:///secret",
+        "ftp://example.com/secret",
+        "https://secret:99999",
+        "https://secret@example.com",
+        "https://:secret@example.com",
+      ].map((url) =>
+        ["the URL " + url, { url, sha256 }, /source\.url must be .* without a login/] as const
+      ),
+      ...[0, 1.5, -1, "1", 256 * 1024 * 1024 + 1].map((size) =>
+        [
+          `the size ${size}`,
+          { url: "https://example.com", sha256, size },
+          /at most 268435456/,
+        ] as const
+      ),
+    ] as const).map(([label, source, message]): [string, unknown, RegExp] => [
+      "a source with " + label,
+      { install: { source } },
+      message,
+    ]),
+    ["offline as text", { install: { offline: "yes" } }, /offline must be a boolean/],
     [
       "a signal of its own for the installation",
       { install: { signal: AbortSignal.timeout(1000) } },
@@ -402,14 +443,51 @@ test("refuses invalid options", () => {
     assert.throws(() => startConfig(options), (error: unknown) => {
       assert.ok(error instanceof TypeError, label);
       assert.match(error.message, message, label);
+      // A URL can hold a password, which must not reach a log.
+      assert.doesNotMatch(error.message, /secret/, label);
       return true;
     });
   }
 });
 
+test("takes the sources of an installation", () => {
+  const source = (value: unknown): unknown => installConfig({ source: value }).source;
+  assert.equal(source(undefined), "package");
+  assert.equal(source("package"), "package");
+  assert.equal(source("download"), "download");
+  const upper = "AB".repeat(32);
+  const sha256 = upper.toLowerCase();
+  // Resolved now, because the caller can change its working directory before the archive is read.
+  assert.deepEqual(source({ archive: "archive.zip", sha256: upper }), {
+    from: resolve("archive.zip"),
+    sha256,
+    size: undefined,
+  });
+  for (const url of ["https://example.com/a?b=c", "http://localhost:8080/a"]) {
+    assert.deepEqual(source({ url, sha256 }), { from: new URL(url), sha256, size: undefined });
+  }
+  const largest = 256 * 1024 * 1024;
+  assert.deepEqual(source({ url: "https://example.com/a", sha256, size: largest }), {
+    from: new URL("https://example.com/a"),
+    sha256,
+    size: largest,
+  });
+});
+
 test("reads the install options from the getters of a class, for an installation and for a start", () => {
-  const expected = { cacheDirectory: "cache", timeout: 1234 };
+  const expected = {
+    source: "download",
+    offline: true,
+    cacheDirectory: "cache",
+    timeout: 1234,
+  };
   class Configuration {
+    get source(): string {
+      return expected.source;
+    }
+    get offline(): boolean {
+      return expected.offline;
+    }
     get cacheDirectory(): string {
       return expected.cacheDirectory;
     }

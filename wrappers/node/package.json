@@ -19,6 +19,9 @@
     "./package.json": "./package.json"
   },
   "types": "./dist/index.d.ts",
+  "bin": {
+    "portable-postgres": "./dist/cli.js"
+  },
   "files": [
     "dist"
   ],
