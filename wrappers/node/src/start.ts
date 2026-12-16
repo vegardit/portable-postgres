@@ -335,6 +335,9 @@ class StartSequence {
       ...locale.builtinLocale === undefined ? [] : ["--builtin-locale=" + locale.builtinLocale],
       ...locale.icuLocale === undefined ? [] : ["--icu-locale=" + locale.icuLocale],
       "--no-instructions",
+      // Waiting until the new cluster has reached the disk takes about half of a start on Windows. It guards mainly
+      // against a crash of the host, against which this server does not protect its data anyway.
+      ...config.durability === "disposable" ? ["--no-sync"] : [],
     ];
     let result;
     try {

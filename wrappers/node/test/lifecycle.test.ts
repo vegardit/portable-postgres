@@ -280,7 +280,14 @@ describe("the lifecycle", { skip }, () => {
   });
 
   test("uses the defaults of the options, and the values the caller chose", async () => {
-    await withPostgres({ installation }, async instance => {
+    // initdb says whether it flushed the new cluster to the disk, which nothing in the running server shows. Other lines
+    // of initdb name the directory and the account, which may contain "sync" too.
+    const syncLines: string[] = [];
+    const onLog = (line: string, source: string): void => {
+      if (source === "initdb" && /^sync/i.test(line)) syncLines.push(line);
+    };
+    await withPostgres({ installation, onLog }, async instance => {
+      assert.deepEqual(syncLines.splice(0), ["Sync to disk skipped."]);
       assert.equal(await query(instance, "SHOW fsync;"), "off");
       assert.equal(await query(instance, "SHOW lc_messages;"), "C");
       assert.equal(
@@ -300,6 +307,7 @@ describe("the lifecycle", { skip }, () => {
     await withPostgres(
       {
         installation,
+        onLog,
         durability: "durable",
         locale: { builtinLocale: "PG_UNICODE_FAST" },
         settings: {
@@ -313,6 +321,7 @@ describe("the lifecycle", { skip }, () => {
         },
       },
       async instance => {
+        assert.deepEqual(syncLines, ["syncing data to disk ... ok"]);
         assert.equal(await query(instance, "SHOW fsync;"), "on");
         assert.equal(
           await query(instance,
@@ -619,13 +628,15 @@ describe("the lifecycle", { skip }, () => {
       if (windows) {
         // Windows lets initdb finish after an abort, because killing it would not end the programs that it runs.
         // When initdb then runs out of time, the start keeps the directory and names it besides the abort reason.
-        // initdb prints its first line after about 0.2 s and runs about 3 s on Windows, so the abort comes well
-        // before the 1 s deadline, and the deadline before initdb's end, with more margin toward slower machines.
+        // initdb prints its first line after about 0.2 s. With "durable" it also flushes the cluster to the disk, and
+        // then runs for 6 to 7 s on a workstation and for less than 3 s on CI's faster runners. So the abort comes
+        // well before the 1 s deadline, and the deadline before initdb's end.
         const controller = new AbortController();
         const reason = new Error("aborted while initdb runs");
         const error = await start({
           directory: parent,
           signal: controller.signal,
+          durability: "durable",
           timeouts: { initdb: 1000 },
           onLog: (_line, source) => {
             if (source === "initdb") controller.abort(reason);

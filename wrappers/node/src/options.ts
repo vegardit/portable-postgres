@@ -154,7 +154,11 @@ export interface StartOptions {
    * `statement_timeout`, `session_preload_libraries` and `search_path`; your connections keep them.
    */
   readonly settings?: Readonly<Record<string, SettingValue>> | undefined;
-  /** Default `"disposable"`: `fsync = off`, so a crash of the host can lose the data. `"durable"` keeps PostgreSQL's default. */
+  /**
+   * Default `"disposable"`: PostgreSQL does not wait until its files have reached the disk, neither when it creates
+   * the cluster nor while the server runs (`initdb --no-sync`, `fsync = off`). A crash of the host can therefore lose
+   * data or damage the whole cluster. `"durable"` keeps PostgreSQL's defaults.
+   */
   readonly durability?: "disposable" | "durable" | undefined;
   /** How initdb creates the cluster. Default: UTF-8, locale C, the builtin provider with its locale C.UTF-8. */
   readonly locale?: LocaleOptions | undefined;
