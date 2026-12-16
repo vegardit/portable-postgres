@@ -33,6 +33,14 @@
     "@types/node": "catalog:",
     "typescript": "catalog:"
   },
+  "peerDependencies": {
+    "@vegardit/portable-postgres-binaries": ">=18.7.1 <19"
+  },
+  "peerDependenciesMeta": {
+    "@vegardit/portable-postgres-binaries": {
+      "optional": true
+    }
+  },
   "engines": {
     "node": ">=26.13.0"
   }

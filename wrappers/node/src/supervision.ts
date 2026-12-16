@@ -18,10 +18,17 @@ import type { ServerExit } from "./server.ts";
 import { describeError } from "./util.ts";
 
 /** The checked options as they reach the supervisor: without the callback and the signal, which stay with the caller. */
-export type SupervisorConfig = Omit<StartConfig, "signal" | "onLog" | "supervise"> & {
-  /** Whether the caller wants the output lines, which the supervisor then sends. */
-  readonly log: boolean;
-};
+export type SupervisorConfig =
+  & Omit<
+    StartConfig,
+    "signal" | "onLog" | "supervise" | "installation"
+  >
+  & {
+    /** The resolved root of the installation, which the caller's process has opened or installed. */
+    readonly installation: string;
+    /** Whether the caller wants the output lines, which the supervisor then sends. */
+    readonly log: boolean;
+  };
 
 /** A message from the caller to its supervisor. */
 export type ToSupervisor =

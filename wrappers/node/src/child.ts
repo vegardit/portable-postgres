@@ -67,6 +67,17 @@ export function hostEnvironment(): Record<string, string> {
   return environment;
 }
 
+/**
+ * Returns why initdb could not run from a path on Linux and macOS, or `undefined` when it could. It runs the programs of
+ * its own directory through /bin/sh, with their resolved path in double quotes, where these characters keep their
+ * meaning: a $(...) in the path would run as a command.
+ */
+export function shellPathProblem(path: string): string | undefined {
+  return /["$`\\]/.test(path)
+    ? 'contains ", $, ` or \\, and initdb passes it to a shell'
+    : undefined;
+}
+
 export interface RunOptions {
   readonly environment: Readonly<Record<string, string>>;
   /** Written to standard input, which is then closed. */

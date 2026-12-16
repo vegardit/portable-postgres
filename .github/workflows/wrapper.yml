@@ -4,7 +4,7 @@
 # SPDX-ArtifactOfProjectHomePage: https://github.com/vegardit/portable-postgres
 #
 # Tests the Node.js wrapper on every target against the archives of the native release that
-# wrappers/node/src/native-release.json pins. Wrapper-only changes reuse the released archives.
+# wrappers/node/test/native-release.json pins. Wrapper-only changes reuse the released archives.
 # Pushes start this workflow directly. For pull requests and merge groups, the Build workflow calls it, so
 # that its required check covers these tests.
 #
@@ -26,6 +26,8 @@ on: # https://docs.github.com/en/actions/reference/workflows-and-actions/events-
       - ".github/workflows/wrapper.yml"
       - "binaries/fetch-release.ts"
       - "tests/fetch-release.test.ts"
+      # Not binaries/npm/index.js, which the tests use too: a change to it starts the Build workflow, whose
+      # `pnpm check` runs them on Windows, macOS and Linux.
       # The workspace files that select the wrapper's tools, such as the TypeScript catalog.
       - "package.json"
       - "pnpm-lock.yaml"
@@ -127,25 +129,16 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          # The download is checked against the pinned digest and size before anything extracts it.
-          archive=$(node binaries/fetch-release.ts wrappers/node/src/native-release.json "$TARGET" \
+          # The download is checked against the pinned digest and size.
+          archive=$(node binaries/fetch-release.ts wrappers/node/test/native-release.json "$TARGET" \
             "$RUNNER_TEMP/downloads")
-          installation="$RUNNER_TEMP/installation"
-          mkdir "$installation"
-          # -p keeps the archive's modes instead of applying the runner's umask.
-          if [[ $RUNNER_OS == Windows ]]; then
-            # Windows' own bsdtar reads the ZIP; the GNU tar of Git Bash cannot.
-            "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf "$archive" -C "$installation"
-          elif [[ $RUNNER_OS == macOS ]]; then
-            gtar -xpzf "$archive" -C "$installation"
-          else
-            tar -xpzf "$archive" -C "$installation"
-          fi
-          echo "installation=$installation" >> "$GITHUB_OUTPUT"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
 
+      # The wrapper itself installs the archive, through the npm packages of a test project, and all tests run on
+      # the result.
       - name: "Test: wrapper against the released archive"
         env:
-          INSTALLATION: ${{ steps.archive.outputs.installation }}
+          ARCHIVE: ${{ steps.archive.outputs.archive }}
           LIBC: ${{ matrix.libc }}
           IMAGE: ${{ matrix.node.image }}
         run: |
@@ -153,11 +146,23 @@ jobs:
             # The tests run under the image's musl Node.js, unprivileged as the wrapper requires; a container
             # job would run its steps as root. The pull, because the runner can cache an older image.
             docker pull --quiet "$IMAGE"
-            run_tests() {
-              docker run --rm --user nobody --network none \
+            in_image() {
+              docker run --rm --network none \
                 --mount "type=bind,source=$PWD,target=/workspace" \
-                --mount "type=bind,source=$INSTALLATION,target=/installation,readonly" \
-                --workdir /workspace/wrappers/node --env PORTABLE_POSTGRES_TEST_INSTALLATION=/installation \
+                --mount "type=bind,source=$ARCHIVE,target=/archive,readonly" \
+                --workdir /workspace/wrappers/node "$@"
+            }
+            # As root, like the build of an image that fills the cache for the account that later runs the server.
+            # The wrapper creates the cache below the mounted directory, which belongs to the runner's account.
+            mkdir "$RUNNER_TEMP/provisioned"
+            installation=$(in_image \
+              --mount "type=bind,source=$RUNNER_TEMP/provisioned,target=/provisioned" \
+              "$IMAGE" node test/provision.ts /archive /provisioned/cache)
+            run_tests() {
+              in_image --user nobody \
+                --mount "type=bind,source=$RUNNER_TEMP/provisioned,target=/provisioned,readonly" \
+                --env PORTABLE_POSTGRES_TEST_INSTALLATION="$installation" \
+                --env PORTABLE_POSTGRES_TEST_ARCHIVE=/archive \
                 "$@"
             }
             run_tests "$IMAGE" sh -ec 'node --version && node --run test'
@@ -172,4 +177,6 @@ jobs:
           fi
           node --version
           cd wrappers/node
-          PORTABLE_POSTGRES_TEST_INSTALLATION="$INSTALLATION" node --run test
+          installation=$(node test/provision.ts "$ARCHIVE" "$RUNNER_TEMP/provisioned/cache")
+          PORTABLE_POSTGRES_TEST_INSTALLATION="$installation" PORTABLE_POSTGRES_TEST_ARCHIVE="$ARCHIVE" \
+            node --run test

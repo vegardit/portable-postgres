@@ -13,12 +13,12 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { setImmediate as nextImmediate } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
-import { checkName, startConfig } from "../src/options.ts";
+import { checkName, installConfig, startConfig } from "../src/options.ts";
 import { startPostgres } from "../src/start.ts";
 
 test("applies the defaults", () => {
   const config = startConfig({ installation: "installation" });
-  assert.equal(config.installationRoot, "installation");
+  assert.equal(config.installation, "installation");
   assert.equal(config.host, "127.0.0.1");
   assert.equal(config.port, undefined);
   assert.equal(config.user, "postgres");
@@ -46,7 +46,7 @@ test("applies the defaults", () => {
 });
 
 test("takes the root of an installation object, and the provider's own locale", () => {
-  assert.equal(startConfig({ installation: { root: "/opt/pg" } }).installationRoot, "/opt/pg");
+  assert.equal(startConfig({ installation: { root: "/opt/pg" } }).installation, "/opt/pg");
   assert.deepEqual(
     startConfig({ installation: "i", locale: { provider: "icu", icuLocale: "und" } }).locale,
     { encoding: "utf8", locale: "C", provider: "icu", builtinLocale: undefined, icuLocale: "und" },
@@ -196,12 +196,20 @@ test("checks the names that createDatabase and dropDatabase quote like the start
 
 test("refuses invalid options", () => {
   const cases: Array<[string, unknown, RegExp]> = [
-    ["no installation", {}, /Pass installation/],
     [
-      "an option of a later version",
+      "an installation and how to install another one",
       { installation: "i", install: {} },
-      /Unknown start option: install/,
+      /Pass either installation or install/,
     ],
+    ["install that is no object", { install: "cache" }, /install must be an object/],
+    ["a source", { install: { source: "download" } }, /Unknown install option: source/],
+    [
+      "a signal of its own for the installation",
+      { install: { signal: AbortSignal.timeout(1000) } },
+      /Unknown install option: signal/,
+    ],
+    ["an empty cache directory", { install: { cacheDirectory: "" } }, /cacheDirectory must be/],
+    ["a time limit of 0", { install: { timeout: 0 } }, /timeout must be a positive number/],
     ["preload as text", { installation: "i", preload: "pg_cron" }, /preload must be an array/],
     [
       "a library that needs no preload",
@@ -399,6 +407,20 @@ test("refuses invalid options", () => {
   }
 });
 
+test("reads the install options from the getters of a class, for an installation and for a start", () => {
+  const expected = { cacheDirectory: "cache", timeout: 1234 };
+  class Configuration {
+    get cacheDirectory(): string {
+      return expected.cacheDirectory;
+    }
+    get timeout(): number {
+      return expected.timeout;
+    }
+  }
+  assert.deepEqual(installConfig(new Configuration()), { ...expected, signal: undefined });
+  assert.deepEqual(startConfig({ install: new Configuration() }).installation, expected);
+});
+
 test("ignores the errors of onLog, also those of an async callback", async () => {
   const unhandled: unknown[] = [];
   const record = (reason: unknown): void => {
@@ -441,15 +463,18 @@ test("startPostgres refuses invalid options before it creates anything", async (
       startPostgres({ installation: "unused", directory: parent, signal: controller.signal }),
       /stopped early/,
     );
-    // An abort while the installation fails to open still rejects with the abort's reason.
-    const late = new AbortController();
-    const starting = startPostgres({
-      installation: "unused",
-      directory: parent,
-      signal: late.signal,
-    });
-    late.abort(new Error("stopped while opening"));
-    await assert.rejects(starting, /stopped while opening/);
+    // An abort while the installation fails to open still rejects with the abort's reason. For root the start ends
+    // before it opens anything.
+    if (process.getuid?.() !== 0) {
+      const late = new AbortController();
+      const starting = startPostgres({
+        installation: "unused",
+        directory: parent,
+        signal: late.signal,
+      });
+      late.abort(new Error("stopped while opening"));
+      await assert.rejects(starting, /stopped while opening/);
+    }
     assert.deepEqual(await readdir(parent), []);
   } finally {
     await rm(parent, { recursive: true, force: true });

@@ -23,6 +23,11 @@ catalog:
   typescript: ^7.0.2
   vitest: ^5.1.2
   zod: ^4.6.7
+overrides:
+  # The wrapper's optional peer. pnpm would install it for the workspace's own wrapper: an archive of more than 30 MB
+  # that the wrapper's tests do not use, and until its first publication a package that npm does not know. The
+  # override changes only this workspace; the packed wrapper keeps its peer dependency.
+  "@vegardit/portable-postgres-binaries": "-"
 update:
   ignoreDeps:
     # Keep the Node.js floor in devEngines a range; pnpm update would otherwise rewrite it to the newest exact release.

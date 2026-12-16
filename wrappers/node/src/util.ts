@@ -18,6 +18,14 @@ export function describeError(error: unknown): string {
   return typeof code === "string" && !message.includes(code) ? `${code}: ${message}` : message;
 }
 
+/**
+ * Settles as the work does, unless the signal was aborted in the meantime, whose reason then wins over the work's result
+ * and over its failure. Leave the cleanup out of the work: an abort that comes only after a failure must not replace it.
+ */
+export function unlessAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  return work.finally(() => signal?.throwIfAborted());
+}
+
 /** Whether `value` contains a control character, which no name, password, path or setting may contain. */
 export function hasControlCharacter(value: string): boolean {
   return /\p{Cc}/u.test(value);

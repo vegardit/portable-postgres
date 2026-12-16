@@ -49,7 +49,8 @@ export async function startSupervised(
   installation: Installation,
   firstPort: number | undefined,
 ): Promise<PostgresInstance> {
-  const { signal, onLog, supervise: _, ...options } = config;
+  // The supervisor gets the installation that this process has opened, not how to find or install one.
+  const { signal, onLog, supervise: _, installation: __, ...options } = config;
   const notStarted = (error: unknown): StartError =>
     new StartError(`Could not start the supervisor: ${describeError(error)}`, {
       phase: "preflight",
@@ -143,7 +144,7 @@ export async function startSupervised(
     // The installation's root as this process resolved it: the supervisor works in another directory.
     send({
       type: "start",
-      config: { ...options, installationRoot: installation.root, log: onLog !== undefined },
+      config: { ...options, installation: installation.root, log: onLog !== undefined },
       firstPort,
     });
   } catch (error) {

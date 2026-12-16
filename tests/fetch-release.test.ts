@@ -93,7 +93,7 @@ it("keeps nothing of an archive whose digest or size disagrees with the descript
 it("reads the release that the wrapper pins, with its own archive for every target", async () => {
   // The Wrapper workflow downloads this release for each target, but it does not run when only the
   // descriptor rules change.
-  const pinned = await readReleaseDescriptor(join(root, "wrappers/node/src/native-release.json"));
+  const pinned = await readReleaseDescriptor(join(root, "wrappers/node/test/native-release.json"));
   expect(Object.keys(pinned.archives).sort()).toEqual([...artifactTargets].sort());
   // The download checks only the digest, which a new version with the previous release's URLs would pass.
   for (const target of artifactTargets) requireArchiveName(pinned, target);

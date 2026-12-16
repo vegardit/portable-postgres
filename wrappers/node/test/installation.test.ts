@@ -24,7 +24,7 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
-import { pinnedRelease, requiredExtensions } from "../src/compatibility.ts";
+import { requiredExtensions } from "../src/compatibility.ts";
 import { InstallError } from "../src/errors.ts";
 // The tests run the source. import.test.ts loads the built package by its name, and the source reads no file
 // relative to itself at run time, so the shipped code behaves the same.
@@ -34,6 +34,7 @@ import {
   type OpenInstallationOptions,
 } from "../src/installation.ts";
 import { createFixture, type Fixture } from "./fixtures.ts";
+import pinnedRelease from "./native-release.json" with { type: "json" };
 
 /** A file entry for a manifest; the hash only has to be well-formed for checks that read no file. */
 const fileEntry = (path: string, content = ""): Record<string, unknown> => ({

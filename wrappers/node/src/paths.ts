@@ -9,10 +9,11 @@
  * The path rules of the native artifact contract (docs/native-artifact.md, "Paths, links, and permissions"),
  * applied to every path that the wrapper reads from a manifest or an archive before it touches the file system.
  */
+import { posix } from "node:path";
 import { hasControlCharacter } from "./util.ts";
 
 /** Top-level directories that may hold payload files. */
-const payloadRoots = ["bin", "lib", "share", "notices"] as const;
+export const payloadRoots: readonly string[] = ["bin", "lib", "share", "notices"];
 
 /**
  * The longest payload path and its most segments. Real paths stay far below both. The checks walk every parent of
@@ -49,13 +50,50 @@ export function payloadPathProblem(path: string): string | undefined {
       return "reserved name in path: " + path;
     }
   }
-  if (segments.length < 2 || !(payloadRoots as readonly string[]).includes(segments[0] ?? "")) {
+  if (segments.length < 2 || !payloadRoots.includes(segments[0] ?? "")) {
     return "path outside the payload directories: " + path;
   }
   return undefined;
 }
 
-/** Returns the key under which case-insensitive file systems (Windows, macOS) would treat two paths as one. */
-export function caseFoldKey(path: string): string {
-  return path.toLowerCase();
+/**
+ * The names of a tree, to find two paths that cannot both exist on a case-insensitive file system (Windows, macOS).
+ * Directories count too, also those that only a path below them names: `share/A/x` and `share/a/y` collide.
+ */
+export class PathTable {
+  /** Every name by its path in lowercase. */
+  readonly #names = new Map<string, { path: string; directory: boolean; listed: boolean }>();
+
+  /** Adds a path and its parents, or returns why it cannot stand beside the paths added before. */
+  add(path: string, directory: boolean): string | undefined {
+    const collision = "paths collide when case is ignored: " + path;
+    for (let parent = posix.dirname(path); parent !== "."; parent = posix.dirname(parent)) {
+      const known = this.#names.get(parent.toLowerCase());
+      if (known === undefined) {
+        this.#names.set(parent.toLowerCase(), { path: parent, directory: true, listed: false });
+      } else if (!known.directory || known.path !== parent) {
+        return collision;
+      }
+    }
+    const known = this.#names.get(path.toLowerCase());
+    if (known === undefined) {
+      this.#names.set(path.toLowerCase(), { path, directory, listed: true });
+      return undefined;
+    }
+    if (known.path === path && known.listed) return "path appears twice: " + path;
+    if (known.path !== path || !directory) return collision;
+    known.listed = true;
+    return undefined;
+  }
+}
+
+/**
+ * Returns the payload path that a link's target leads to as text, or `undefined` when the target is absolute, leaves
+ * the payload, or is unsafe. The caller checks that the path is a file, not a directory or another link.
+ */
+export function linkDestination(path: string, target: string): string | undefined {
+  const destination = posix.join(posix.dirname(path), target);
+  const unsafe = target.startsWith("/") || /[\\\p{Cc}]/u.test(target)
+    || payloadPathProblem(destination) !== undefined;
+  return unsafe ? undefined : destination;
 }

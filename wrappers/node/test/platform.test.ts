@@ -7,7 +7,7 @@
 
 /** Checks the mapping from host facts to archive targets, including the hosts that have no archive. */
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { UnsupportedPlatformError } from "../src/errors.ts";
 import { currentHostFacts, hostTarget } from "../src/platform.ts";
 
@@ -50,8 +50,13 @@ test("refuses hosts without an archive", () => {
     /neither glibc nor musl was found \(CPU x64\)/);
 });
 
-test("detects the running host", () => {
+test("detects the running host, and only once", () => {
   const facts = currentHostFacts();
+  const { mock: report } = mock.method(process.report, "getReport");
+  hostTarget();
+  assert.deepEqual(currentHostFacts(), facts);
+  report.restore();
+  assert.equal(report.callCount(), 0);
   assert.equal(facts.platform, process.platform);
   assert.equal(facts.arch, process.arch);
   if (process.platform === "linux") {

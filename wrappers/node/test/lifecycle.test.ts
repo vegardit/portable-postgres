@@ -22,6 +22,7 @@ import {
   mkdir,
   readdir,
   readFile,
+  rename,
   rm,
   stat,
   symlink,
@@ -857,22 +858,32 @@ describe("the lifecycle", { skip }, () => {
           return true;
         });
       // initdb runs the programs of its own directory through /bin/sh, which would run $(...) in the path. On Windows
-      // pg_ctl passes the path through cmd.exe, which expands %.
-      const copy = join(await parentDirectory(),
-        windows ? "installation %PATH%" : "installation $(true)");
+      // pg_ctl passes the path through cmd.exe, which expands %. The other character would split the path in PATH.
+      const copies = await parentDirectory();
       try {
+        let copy = join(copies, "installation");
         await cp(installation ?? "", copy, { recursive: true, verbatimSymlinks: true });
-        await assert.rejects(startLogged({ installation: copy, directory: parent, password }),
-          (error: unknown) => {
-            assert.ok(error instanceof StartError);
-            assert.equal(error.phase, "preflight");
-            assert.match(error.message,
-              windows ? /contains %, which cmd\.exe expands/ : /passes it to a shell/);
-            withoutPassword(error);
-            return true;
-          });
+        const refused: ReadonlyArray<readonly [string, RegExp]> = windows
+          ? [
+            ["installation %PATH%", /contains %, which cmd\.exe expands/],
+            ["a;b", /contains ;, which/],
+          ]
+          : [["installation $(true)", /passes it to a shell/], ["a:b", /contains :, which/]];
+        for (const [name, problem] of refused) {
+          const renamed = join(copies, name);
+          await rename(copy, renamed);
+          copy = renamed;
+          await assert.rejects(startLogged({ installation: copy, directory: parent, password }),
+            (error: unknown) => {
+              assert.ok(error instanceof StartError);
+              assert.equal(error.phase, "preflight");
+              assert.match(error.message, problem);
+              withoutPassword(error);
+              return true;
+            });
+        }
       } finally {
-        await rm(dirname(copy), { recursive: true, force: true });
+        await rm(copies, { recursive: true, force: true });
       }
       await assert.rejects(
         startLogged({ directory: parent, password, locale: { encoding: "NO_SUCH_ENCODING" } }),
@@ -1023,6 +1034,31 @@ describe("the lifecycle", { skip }, () => {
       }
     },
   );
+
+  test("on Windows, names both causes of a program that cannot be loaded", {
+    skip: !windows && "Windows only",
+  }, async () => {
+    const parent = await parentDirectory();
+    const copy = join(parent, "installation");
+    const instances = join(parent, "instances");
+    try {
+      await cp(installation ?? "", copy, { recursive: true });
+      await mkdir(instances);
+      // One of the archive's own libraries, which the manifest check of a start does not look for.
+      await rm(join(copy, "bin", "libpq.dll"));
+      await assert.rejects(startPostgres({ installation: copy, directory: instances }),
+        (error: unknown) => {
+          assert.ok(error instanceof StartError);
+          assert.equal(error.phase, "initdb");
+          assert.equal(error.exitCode, 0xC0_00_01_35);
+          assert.match(error.message, /the installation is damaged.*lacks .*ucrtbase\.dll/);
+          return true;
+        });
+      assert.deepEqual(await readdir(instances), []);
+    } finally {
+      await cleanUp(parent);
+    }
+  });
 
   test("on Windows, sends no stop signal while it cannot confirm the server's identity", {
     skip: !windows && "Windows only",

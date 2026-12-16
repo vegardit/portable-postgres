@@ -162,7 +162,7 @@ async function stop(started: PostgresInstance): Promise<void> {
  * failed on short deadlines must not fail the stop as well, so the stop's steps are at least the default ones.
  */
 async function takeOver(leftover: Leftover, config: SupervisorConfig): Promise<void> {
-  const installation = await openInstallation(config.installationRoot);
+  const installation = await openInstallation(config.installation);
   // Only a ready server can confirm its identity; a server that is shutting down or gone needs no wait. Gone is a
   // postmaster.pid that was there and has been removed: a missing one may also not be written yet.
   const deadline = Date.now() + Math.max(config.timeouts.startup, takeoverPatience);

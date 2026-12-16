@@ -5,7 +5,10 @@
  * SPDX-ArtifactOfProjectHomePage: https://github.com/vegardit/portable-postgres
  */
 
-/** The options of `startPostgres`, and their checks and defaults. Every check runs before anything is created. */
+/**
+ * The options of `startPostgres` and `installPostgres`, and their checks and defaults. Every check runs before anything
+ * is created.
+ */
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -21,13 +24,48 @@ export type PreloadLibrary = "timescaledb" | "pg_textsearch" | "pg_cron" | "pg_s
 /** A value of `settings`. The wrapper writes every value in single quotes, and booleans as `on` or `off`. */
 export type SettingValue = string | number | boolean;
 
+export interface InstallOptions {
+  /**
+   * Where extracted installations are kept for later starts, about 120 MB for each release. Default: the environment
+   * variable `PORTABLE_POSTGRES_CACHE`, else `$XDG_CACHE_HOME/portable-postgres` or `~/.cache/portable-postgres` on
+   * Linux, `~/Library/Caches/portable-postgres` on macOS, and `%LOCALAPPDATA%\portable-postgres\cache` on Windows.
+   *
+   * PostgreSQL runs from this directory with your rights, so everyone who can write to it must be trusted. On Linux and
+   * macOS it must belong to you or to root and must not be writable for everybody; the members of its group are trusted.
+   * On Windows the wrapper does not check who can write to it. Share a cache between accounts only when root has filled
+   * it and the others can only read it. Its path has the restrictions of `StartOptions.installation`, and on Windows
+   * at most 115 characters, because PostgreSQL cannot open paths of 260 characters or more.
+   *
+   * Nothing deletes old releases. Each directory in `installations` can be deleted when no server runs from it, and
+   * `staging`, where a killed installation leaves its files, when nothing is being installed.
+   */
+  readonly cacheDirectory?: string | undefined;
+  /**
+   * Deadline in milliseconds for waiting for another process that installs the same release, checking the archive and
+   * extracting it, at most 2147483647. Default 300000. Keep it well above 30 seconds: a lock that a killed installer
+   * left, for example in another container, can take that long to count as abandoned, and with a shorter deadline every
+   * call would then fail.
+   */
+  readonly timeout?: number | undefined;
+  /**
+   * Aborting stops the installation and rejects with `signal.reason`. The unfinished files are deleted, as far as that
+   * is possible. An installation that was complete by then stays in the cache, for the next call. An abort that comes
+   * after a step has already failed does not replace that failure.
+   */
+  readonly signal?: AbortSignal | undefined;
+}
+
 export interface StartOptions {
   /**
    * The extracted installation to run: its root directory, or the result of `openInstallation`. Either way the start
    * opens it again from its root and checks its manifest. The wrapper never writes to it. On Windows its path must
-   * not contain `%` or `!` and must consist of characters of the system's ANSI code page.
+   * not contain `%`, `!` or `;` and must consist of characters of the system's ANSI code page; on Linux and macOS it must
+   * not contain `"`, `$`, `` ` ``, `\` or `:`. Default: the release of the installed package
+   * `@vegardit/portable-postgres-binaries`, which the first start extracts into a cache, as `installPostgres` does.
    */
   readonly installation?: Installation | string | undefined;
+  /** How to install PostgreSQL when the option `installation` is not given, with which it cannot be combined. */
+  readonly install?: Omit<InstallOptions, "signal"> | undefined;
   /** Loopback address that the server listens on and every client uses. Default `"127.0.0.1"`. */
   readonly host?: LoopbackHost | undefined;
   /** Default: a random port from 16384 to 49151, and another one when it is taken (up to four tries). */
@@ -86,9 +124,9 @@ export interface StartOptions {
   /**
    * Parent of the instance directory, which the start creates and owns. Default `os.tmpdir()`. Use a directory that
    * only you can write to, or one with the sticky bit such as `/tmp`: whoever can rename entries in it can make the
-   * wrapper delete one of your directories. On Windows the same path rules apply as for `installation`, the directory
-   * must give no other user rights to what is created in it, and the instance directory gets an access list that grants
-   * only the current user.
+   * wrapper delete one of your directories. On Windows the same path rules apply as for `installation`, except that `;`
+   * is allowed, the directory must give no other user rights to what is created in it, and the instance directory gets an
+   * access list that grants only the current user.
    */
   readonly directory?: string | undefined;
   /**
@@ -170,9 +208,17 @@ export interface StartTimeouts {
   readonly stop?: number | undefined;
 }
 
+/** The checked options of an installation. */
+export interface InstallConfig {
+  /** The directory that the caller chose; the default depends on the environment at the time of the call. */
+  readonly cacheDirectory: string | undefined;
+  readonly timeout: number;
+}
+
 /** The checked options, with every default applied. */
 export interface StartConfig {
-  readonly installationRoot: string;
+  /** The root of the caller's installation, or how to install one. */
+  readonly installation: string | InstallConfig;
   readonly host: LoopbackHost;
   readonly port: number | undefined;
   readonly user: string;
@@ -204,6 +250,7 @@ export interface StartConfig {
 
 const optionNames: ReadonlySet<string> = new Set([
   "installation",
+  "install",
   "host",
   "port",
   "user",
@@ -227,6 +274,9 @@ const localeNames: ReadonlySet<string> = new Set([
   "builtinLocale",
   "icuLocale",
 ]);
+const installNames: ReadonlySet<string> = new Set(["cacheDirectory", "timeout"]);
+/** Those of `installPostgres`; a start has a signal of its own. */
+const standaloneInstallNames: ReadonlySet<string> = new Set([...installNames, "signal"]);
 const timeoutNames: ReadonlySet<string> = new Set(["initdb", "startup", "bootstrap", "stop"]);
 
 /** PostgreSQL truncates longer names without an error (NAMEDATALEN 64, including the terminator). */
@@ -240,13 +290,10 @@ export function startConfig(given: unknown): StartConfig {
   const options = given ?? {};
   if (!isRecord(options)) throw new TypeError("The start options must be an object.");
   refuseUnknown(options, optionNames, "start option");
-  const installationRoot = installationOption(options["installation"]);
+  const installation = installationOption(options["installation"], options["install"]);
   const locale = localeOption(options["locale"]);
   const timeouts = timeoutsOption(options["timeouts"]);
-  const signal = options["signal"];
-  if (signal !== undefined && !(signal instanceof AbortSignal)) {
-    throw new TypeError("signal must be an AbortSignal.");
-  }
+  const signal = signalOption(options["signal"]);
   const onLog = options["onLog"];
   if (onLog !== undefined && typeof onLog !== "function") {
     throw new TypeError("onLog must be a function.");
@@ -269,7 +316,7 @@ export function startConfig(given: unknown): StartConfig {
     }
   }
   return {
-    installationRoot,
+    installation,
     host: oneOf(options["host"], ["127.0.0.1", "::1"], "host") ?? "127.0.0.1",
     port: portOption(options["port"]),
     user: userOption(options["user"]) ?? "postgres",
@@ -311,11 +358,43 @@ export function checkName(value: unknown, label: string): string {
   return name;
 }
 
-function installationOption(value: unknown): string {
-  if (value === undefined) {
+/** Checks the options of `installPostgres`; throws `TypeError` for the first invalid one. */
+export function installConfig(
+  given: unknown,
+): InstallConfig & { readonly signal: AbortSignal | undefined } {
+  if (given !== undefined && !isRecord(given)) {
+    throw new TypeError("The install options must be an object.");
+  }
+  // Read one by one: a copy of the object would lack the options that come from the getters of a class.
+  const options = given ?? {};
+  return {
+    ...installOption(options, standaloneInstallNames),
+    signal: signalOption(options["signal"]),
+  };
+}
+
+function installOption(value: unknown, names = installNames): InstallConfig {
+  if (value !== undefined && !isRecord(value)) throw new TypeError("install must be an object.");
+  const options = value ?? {};
+  refuseUnknown(options, names, "install option");
+  return {
+    cacheDirectory: textOption(options["cacheDirectory"], "cacheDirectory"),
+    timeout: millisecondsOption(options["timeout"], "timeout") ?? defaultInstallTimeout,
+  };
+}
+
+function signalOption(value: unknown): AbortSignal | undefined {
+  if (value !== undefined && !(value instanceof AbortSignal)) {
+    throw new TypeError("signal must be an AbortSignal.");
+  }
+  return value;
+}
+
+function installationOption(value: unknown, install: unknown): string | InstallConfig {
+  if (value === undefined) return installOption(install);
+  if (install !== undefined) {
     throw new TypeError(
-      "Pass installation: the directory of an extracted portable-postgres archive, or the result of "
-        + "openInstallation.",
+      "Pass either installation or install: install is for the default installation.",
     );
   }
   const root = isRecord(value) ? value["root"] : value;
@@ -494,26 +573,31 @@ export const defaultTimeouts = {
   stop: 10_000,
 } as const;
 
+/** Five minutes: a slow disk needs seconds, but many processes can wait for one that installs. */
+const defaultInstallTimeout = 300_000;
+
 function timeoutsOption(value: unknown): StartConfig["timeouts"] {
   if (value !== undefined && !isRecord(value)) throw new TypeError("timeouts must be an object.");
   const timeouts = value ?? {};
   refuseUnknown(timeouts, timeoutNames, "timeout");
-  const milliseconds = (name: string, fallback: number): number => {
-    const given = timeouts[name];
-    if (given === undefined) return fallback;
-    if (typeof given !== "number" || !Number.isFinite(given) || given <= 0 || given > maxTimeout) {
-      throw new TypeError(
-        `timeouts.${name} must be a positive number of milliseconds, at most ${maxTimeout}.`,
-      );
-    }
-    return given;
-  };
+  const milliseconds = (name: string, fallback: number): number =>
+    millisecondsOption(timeouts[name], "timeouts." + name) ?? fallback;
   return {
     initdb: milliseconds("initdb", defaultTimeouts.initdb),
     startup: milliseconds("startup", defaultTimeouts.startup),
     bootstrap: milliseconds("bootstrap", defaultTimeouts.bootstrap),
     stop: milliseconds("stop", defaultTimeouts.stop),
   };
+}
+
+function millisecondsOption(value: unknown, label: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value > maxTimeout) {
+    throw new TypeError(
+      `${label} must be a positive number of milliseconds, at most ${maxTimeout}.`,
+    );
+  }
+  return value;
 }
 
 function portOption(value: unknown): number | undefined {

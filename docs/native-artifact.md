@@ -65,8 +65,9 @@ A change to any of these reopens the affected component.
 
 An installation validator operates after extraction.
 It does not protect an extractor that has already followed an unsafe tar entry.
-The future installer must independently reject unsafe paths, archive links, special files,
-and extraction outside its owned staging directory before writing those entries.
+An installer must reject unsafe paths, archive links, special files,
+and extraction outside its own staging directory before writing those entries.
+See [Installer of the Node.js wrapper](#installer-of-the-nodejs-wrapper).
 
 ## Identity and compatibility
 
@@ -287,7 +288,7 @@ Windows links remain unsupported until their creation and extraction semantics h
 Validating an extracted Linux or macOS artifact requires a POSIX host to read its executable permissions.
 Both targets reject group/world-writable files or directories and setuid or setgid bits.
 The owner must be able to execute every core PostgreSQL program.
-Windows validation checks executable file headers, and the installer verifies ACLs.
+Windows validation checks executable file headers.
 The archive SHA-256 check works on every host.
 
 ## Installation check of the Node.js wrapper
@@ -307,6 +308,38 @@ The full verification also compares every entry with `files`, and every file wit
 On Linux and macOS, both modes end by checking that the account that runs the wrapper
 has permission to execute the four programs, which also fails on a file system mounted without execute permission.
 It does not check that the host can load them.
+
+A start also compares the host with the `requirement` of two `hostRequirements` entries:
+`GLIBC_<version> or newer` of `glibc`, and `macOS <version> or newer` of `/usr/lib/libSystem.B.dylib`.
+It skips the comparison for any other wording, so keep these two forms.
+
+## Installer of the Node.js wrapper
+
+The installer extracts a release archive once into a cache, and every later start runs from there.
+
+### Installation steps
+
+1. **Check the archive.** The size and the SHA-256 must match those in the npm package
+   `@vegardit/portable-postgres-binaries`.
+   No entry is read before that.
+2. **Check each entry before writing it.** Only the formats described in
+   [Archive and discovery](#archive-and-discovery) are accepted, and the path and link rules above apply.
+   A link's target is checked only as text at this point: it must name a file of the archive.
+3. **Write the entry into a staging directory.** Directories and executable files get the mode `0755`,
+   other files `0644`, and the umask can reduce both.
+   The archive decides only which files are executable.
+4. **Verify the result.** The full verification described above runs on the staging directory.
+   It also checks where each link leads on disk.
+5. **Publish it.** One rename moves the complete directory into the cache.
+
+### Cache directory
+
+Before it uses the cache, the installer checks on Linux and macOS that the cache directory
+
+- belongs to the user or to root, and
+- is not writable for every account.
+
+It does not read access control lists on Windows or macOS.
 
 ## Source patches
 

@@ -97,6 +97,7 @@ test("importing the built package has no side effects", async () => {
       "StartError",
       "StopError",
       "UnsupportedPlatformError",
+      "installPostgres",
       "openInstallation",
       "startPostgres",
       "targets",

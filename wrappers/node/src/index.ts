@@ -10,12 +10,14 @@
  * handle or connection, installs no signal or exit handler, and writes no file.
  */
 export {
+  type HostRequirement,
   InstallError,
   StartError,
   type StartPhase,
   StopError,
   UnsupportedPlatformError,
 } from "./errors.ts";
+export { installPostgres } from "./install.ts";
 export {
   type Installation,
   openInstallation,
@@ -23,6 +25,7 @@ export {
 } from "./installation.ts";
 export type { ConnectionConfig, PostgresInstance } from "./instance.ts";
 export type {
+  InstallOptions,
   LocaleOptions,
   LoopbackHost,
   PreloadLibrary,

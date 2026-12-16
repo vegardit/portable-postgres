@@ -12,19 +12,22 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { access, constants, lstat, readdir, readFile, readlink, realpath } from "node:fs/promises";
-import { join, posix, resolve } from "node:path";
+import { delimiter, join, posix, resolve } from "node:path";
+import { shellPathProblem } from "./child.ts";
 import {
   artifactFormat,
   artifactFormatVersion,
   type ExecutableName,
   executableNames,
-  postgresqlMajor,
   requiredExtensions,
+  supportedMajors,
 } from "./compatibility.ts";
 import { InstallError } from "./errors.ts";
-import { caseFoldKey, payloadPathProblem } from "./paths.ts";
+import type { HostLibrary } from "./host.ts";
+import { linkDestination, PathTable, payloadPathProblem } from "./paths.ts";
 import { hostTarget, type Target, targets } from "./platform.ts";
 import { describeError, isRecord } from "./util.ts";
+import { ansiCodePage, windowsPathProblem } from "./windows.ts";
 
 /** The manifest at the installation root. */
 export const manifestName = "native-artifact.json";
@@ -75,6 +78,14 @@ export interface CheckedManifest {
   readonly executables: Readonly<Record<ExecutableName, string>>;
   /** Payload entries by path. */
   readonly files: ReadonlyMap<string, PayloadEntry>;
+  /** What the host must provide; empty in a manifest whose host review is open, such as a local candidate's. */
+  readonly hostLibraries: readonly HostLibrary[];
+}
+
+/** An installation that passed the checks, with what the start needs from its manifest and the handle does not show. */
+export interface OpenedInstallation {
+  readonly installation: Installation;
+  readonly hostLibraries: readonly HostLibrary[];
 }
 
 /** The result of `checkManifest`: the checked manifest, or every problem found. */
@@ -101,6 +112,14 @@ export async function openInstallation(
   root: string,
   options: OpenInstallationOptions = {},
 ): Promise<Installation> {
+  return (await openWithManifest(root, options)).installation;
+}
+
+/** `openInstallation` for the wrapper's own use. */
+export async function openWithManifest(
+  root: string,
+  options: OpenInstallationOptions = {},
+): Promise<OpenedInstallation> {
   if (typeof root !== "string" || root === "") {
     throw new TypeError("The installation root must be a non-empty path.");
   }
@@ -181,7 +200,7 @@ export async function openInstallation(
   }
 
   const absolute = (path: string): string => join(directory, ...path.split("/"));
-  return Object.freeze({
+  const installation: Installation = Object.freeze({
     root: directory,
     target: manifest.target,
     postgresqlVersion: manifest.postgresqlVersion,
@@ -197,12 +216,28 @@ export async function openInstallation(
       psql: absolute(manifest.executables.psql),
     }),
   });
+  return { installation, hostLibraries: manifest.hostLibraries };
+}
+
+/**
+ * Why PostgreSQL could not run from an installation at `path`, or `undefined` when it could. An instance directory may
+ * have the path's delimiter in its name, because it is never on `PATH`.
+ */
+export async function installationPathProblem(path: string): Promise<string | undefined> {
+  // The installation's programs run with their own directory first on PATH. The part behind the delimiter would be an
+  // entry of its own, maybe a directory that others can write to, and Windows would not find the server's libraries.
+  if (path.includes(delimiter)) {
+    return `contains ${delimiter}, which separates the directories in PATH`;
+  }
+  return process.platform === "win32"
+    ? windowsPathProblem(path, await ansiCodePage())
+    : shellPathProblem(path);
 }
 
 /**
  * Checks a parsed `native-artifact.json` against the parts of the artifact contract that the wrapper relies on
- * and against this wrapper's compatibility rule: format 1, the expected target, the pinned PostgreSQL major,
- * the four programs, and every extension of the pinned release. Any packaging revision is accepted.
+ * and against this wrapper's compatibility rule: format 1, the expected target, a supported PostgreSQL
+ * major, the four programs, and every required extension. Any packaging revision is accepted.
  */
 export function checkManifest(value: unknown, expectedTarget: Target): ManifestCheck {
   const problems: string[] = [];
@@ -214,9 +249,11 @@ export function checkManifest(value: unknown, expectedTarget: Target): ManifestC
   } else if (target !== expectedTarget) {
     problems.push(`the installation is for ${target}, but this host needs ${expectedTarget}`);
   }
-  if (Number(postgresqlVersion.split(".")[0]) !== postgresqlMajor) {
+  if (!supportedMajors.includes(Number(postgresqlVersion.split(".")[0]))) {
     problems.push(
-      `PostgreSQL ${postgresqlVersion} is not supported; this wrapper runs PostgreSQL ${postgresqlMajor}`,
+      `PostgreSQL ${postgresqlVersion} is not supported; this wrapper runs PostgreSQL ${
+        supportedMajors.join(", ")
+      }`,
     );
   }
   const files = checkFiles(decoded.files, expectedTarget === "windows-x64", problems);
@@ -231,6 +268,7 @@ export function checkManifest(value: unknown, expectedTarget: Target): ManifestC
       extensions: decoded.extensions,
       executables,
       files,
+      hostLibraries: decoded.hostLibraries,
     },
     problems: [],
   };
@@ -244,6 +282,7 @@ interface DecodedManifest {
   readonly files: readonly PayloadEntry[];
   readonly executables: Readonly<Record<string, unknown>>;
   readonly extensions: ReadonlyArray<{ readonly name: string; readonly version: string }>;
+  readonly hostLibraries: readonly HostLibrary[];
 }
 
 /**
@@ -308,7 +347,31 @@ function decodeManifest(value: unknown, problems: string[]): DecodedManifest | u
   ) {
     return undefined;
   }
-  return { packagingRevision, target, postgresqlVersion, files, executables, extensions };
+  const hostLibraries = decodeHostLibraries(value["hostRequirements"]);
+  return {
+    packagingRevision,
+    target,
+    postgresqlVersion,
+    files,
+    executables,
+    extensions,
+    hostLibraries,
+  };
+}
+
+/**
+ * The libraries in `hostRequirements`, which is `null` while the host review is open. They only improve the errors of a
+ * start on a host that lacks something, so an entry without its texts is left out instead of refusing the installation.
+ */
+function decodeHostLibraries(value: unknown): HostLibrary[] {
+  const libraries = isRecord(value) ? value["libraries"] : undefined;
+  if (!Array.isArray(libraries)) return [];
+  return (libraries as unknown[]).flatMap(item => {
+    const { name, requirement }: Record<string, unknown> = isRecord(item) ? item : {};
+    return typeof name === "string" && typeof requirement === "string"
+      ? [{ name, requirement }]
+      : [];
+  });
 }
 
 function decodeFiles(value: unknown, problems: string[]): PayloadEntry[] | undefined {
@@ -378,9 +441,7 @@ function checkFiles(
   problems: string[],
 ): Map<string, PayloadEntry> {
   const entries = new Map<string, PayloadEntry>();
-  // Every file and directory name by its case-folded path. Directories count too: `share/A/x` and
-  // `share/a/y` cannot both exist on a case-insensitive file system.
-  const names = new Map<string, { readonly path: string; readonly directory: boolean }>();
+  const names = new PathTable();
   let previous: string | undefined;
   for (const entry of decoded) {
     const { path } = entry;
@@ -393,17 +454,11 @@ function checkFiles(
       problems.push(`files is not sorted or repeats ${path}`);
     }
     previous = path;
-    let collides = names.has(caseFoldKey(path));
-    for (let parent = posix.dirname(path); parent !== "."; parent = posix.dirname(parent)) {
-      const known = names.get(caseFoldKey(parent));
-      if (known === undefined) names.set(caseFoldKey(parent), { path: parent, directory: true });
-      else if (!known.directory || known.path !== parent) collides = true;
-    }
-    if (collides) {
-      problems.push(`paths collide when case is ignored: ${path}`);
+    const collision = names.add(path, false);
+    if (collision !== undefined) {
+      problems.push(collision);
       continue;
     }
-    names.set(caseFoldKey(path), { path, directory: false });
     if (entry.kind === "symlink" && windows) {
       problems.push(`symbolic link in a Windows installation: ${path}`);
     } else {
@@ -414,10 +469,8 @@ function checkFiles(
   // and not at another link.
   for (const entry of entries.values()) {
     if (entry.kind !== "symlink") continue;
-    const destination = posix.normalize(posix.join(posix.dirname(entry.path), entry.target));
-    const unsafe = entry.target.startsWith("/") || /[\\\p{Cc}]/u.test(entry.target)
-      || payloadPathProblem(destination) !== undefined;
-    if (unsafe || entries.get(destination)?.kind !== "file") {
+    const destination = linkDestination(entry.path, entry.target);
+    if (destination === undefined || entries.get(destination)?.kind !== "file") {
       problems.push(
         `link ${entry.path} does not point to a file of the installation: ${entry.target}`,
       );
@@ -634,8 +687,9 @@ async function linkProblem(
   const full = join(directory, ...path.split("/"));
   if (await readlink(full) !== target) return `${path} points elsewhere than listed`;
   // The manifest check compares the target as text, in which `missing/../file` names `file`. The file system
-  // resolves each segment, so only the resolved link shows that it leads to the listed file.
-  const destination = posix.normalize(posix.join(posix.dirname(path), target));
+  // resolves each segment, so only the resolved link shows that it leads to the listed file. That check has refused
+  // every target without a destination.
+  const destination = linkDestination(path, target) ?? target;
   let resolved: string | undefined;
   try {
     resolved = await realpath(full);

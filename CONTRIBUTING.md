@@ -321,9 +321,37 @@ Merging into `main` records the approval.
 - `pnpm typecheck`: check the build tooling and tests.
 - `pnpm test`: run build-tool regression tests directly from source with Vitest.
 - `pnpm wrapper:check`: type-check, build and test the Node.js wrapper.
-  Set `PORTABLE_POSTGRES_TEST_INSTALLATION` to an extracted release archive to also check a real installation.
-  On Linux and macOS, the tests then also start and stop servers from it, which needs an unprivileged user.
+  To also test it with real servers, see [Wrapper tests with a release archive](#wrapper-tests-with-a-release-archive).
 - `pnpm check`: run the formatting, lint, type, and unit checks, including the wrapper's.
+
+### Wrapper tests with a release archive
+
+The wrapper's tests skip everything that needs a real PostgreSQL unless these environment variables are set:
+
+| Variable                              | Value                                | Tests that it adds                       |
+| ------------------------------------- | ------------------------------------ | ---------------------------------------- |
+| `PORTABLE_POSTGRES_TEST_INSTALLATION` | Directory of an extracted archive    | Start and stop servers                   |
+| `PORTABLE_POSTGRES_TEST_ARCHIVE`      | Path of your platform's archive file | Install the archive through npm packages |
+
+To get both values:
+
+1. Download the archive of the release that `wrappers/node/test/native-release.json` pins.
+   `<target>` is your platform, for example `linux-x64-glibc`.
+   The command prints the path of the archive.
+
+   ```sh
+   node binaries/fetch-release.ts wrappers/node/test/native-release.json <target> <directory>
+   ```
+
+2. Build the wrapper and let it extract the archive.
+   The second command prints the directory of the installation.
+
+   ```sh
+   pnpm --filter @vegardit/portable-postgres build
+   node wrappers/node/test/provision.ts <archive> <cache directory>
+   ```
+
+On Linux and macOS, run the tests as an unprivileged user, because PostgreSQL refuses to run as root.
 
 ### Source pins and native builds
 

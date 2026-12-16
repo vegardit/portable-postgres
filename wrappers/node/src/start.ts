@@ -34,6 +34,8 @@ import {
   wrapperConfiguration,
 } from "./configuration.ts";
 import { cleanupFailed, StartError, type StartPhase } from "./errors.ts";
+import { checkHost, type HostLibrary, missingLibraryProblem } from "./host.ts";
+import { provision } from "./install.ts";
 import {
   createInstanceDirectory,
   deleteInstanceDirectory,
@@ -41,7 +43,12 @@ import {
   writePrivateFile,
 } from "./instance-directory.ts";
 import { createInstance, describeExit, type PostgresInstance } from "./instance.ts";
-import { type Installation, openInstallation } from "./installation.ts";
+import {
+  type Installation,
+  installationPathProblem,
+  type OpenedInstallation,
+  openWithManifest,
+} from "./installation.ts";
 import { type StartConfig, startConfig, type StartOptions } from "./options.ts";
 import {
   closeLogOnExit,
@@ -51,7 +58,7 @@ import {
   type ServerProcess,
   spawnServer,
 } from "./server.ts";
-import { cutMarker, describeError } from "./util.ts";
+import { cutMarker, describeError, unlessAborted } from "./util.ts";
 import { startSupervised } from "./supervised.ts";
 import { startWindowsServer } from "./windows-server.ts";
 import { ansiCodePage, windowsPathProblem } from "./windows.ts";
@@ -116,37 +123,38 @@ export async function startFromConfig(
   hooks: StartHooks,
 ): Promise<PostgresInstance> {
   config.signal?.throwIfAborted();
-  // An Installation object proves nothing about the directory now; the start checks it again from its root. An
-  // abort in the meantime wins over a failure to open it, as in every later step.
-  const installation = await openInstallation(config.installationRoot).catch((error: unknown) => {
-    config.signal?.throwIfAborted();
-    throw error;
-  });
-  config.signal?.throwIfAborted();
-  // In the caller's process also under supervision, so that a start that cannot succeed starts no supervisor.
-  if (!windows) checkPosixPreconditions(installation);
-  if (config.supervise) return startSupervised(config, installation, hooks.firstPort);
-  return new StartSequence(config, installation, hooks).run();
-}
-
-/** What PostgreSQL needs on Linux and macOS before anything is created. */
-function checkPosixPreconditions(installation: Installation): void {
+  // Before anything is installed, because it would be of no use.
   if (process.getuid?.() === 0) {
     throw new StartError(
       "PostgreSQL refuses to run as root. Start it as an unprivileged user.",
       { phase: "preflight" },
     );
   }
-  // initdb runs the programs of its own directory through /bin/sh, with their resolved path in double quotes,
-  // where these characters keep their meaning: a $(...) in the path would run as a command.
-  const binDirectory = dirname(installation.executables.initdb);
-  if (/["$`\\]/.test(binDirectory)) {
+  const opened = await openOrInstall(config);
+  const { installation } = opened;
+  const pathProblem = await installationPathProblem(installation.root);
+  config.signal?.throwIfAborted();
+  // In the caller's process also under supervision, so that a start that cannot succeed starts no supervisor.
+  checkHost(installation.target, opened.hostLibraries);
+  if (pathProblem !== undefined) {
     throw new StartError(
-      `The installation's directory ${binDirectory} contains ", $, \` or \\, and initdb passes it to a shell. `
-        + "Move the installation to a path without them.",
+      `The installation path ${installation.root} ${pathProblem}. Move the installation to another directory.`,
       { phase: "preflight" },
     );
   }
+  if (config.supervise) return startSupervised(config, installation, hooks.firstPort);
+  return new StartSequence(config, opened, hooks).run();
+}
+
+/**
+ * Opens the caller's installation, or the one from the npm packages. An `Installation` object proves nothing about the
+ * directory now; the start checks it again from its root. An abort in the meantime wins over a failure to open it, as in
+ * every later step; the installer sees to that itself.
+ */
+function openOrInstall({ installation, signal }: StartConfig): Promise<OpenedInstallation> {
+  return typeof installation === "string"
+    ? unlessAborted(openWithManifest(installation), signal)
+    : provision(installation, signal);
 }
 
 /** Starts an instance, runs `use`, always stops the instance, and returns `use`'s result. */
@@ -208,6 +216,8 @@ class StepError extends Error {
 class StartSequence {
   readonly #config: StartConfig;
   readonly #installation: Installation;
+  /** What the installation needs from the host, for the error of a program that Windows cannot load. */
+  readonly #hostLibraries: readonly HostLibrary[];
   #environment: Record<string, string> = {};
   #phase: StartPhase = "preflight";
   #directory: InstanceDirectory | undefined;
@@ -222,9 +232,10 @@ class StartSequence {
   #preserve = false;
   readonly #hooks: StartHooks;
 
-  constructor(config: StartConfig, installation: Installation, hooks: StartHooks) {
+  constructor(config: StartConfig, opened: OpenedInstallation, hooks: StartHooks) {
     this.#config = config;
-    this.#installation = installation;
+    this.#installation = opened.installation;
+    this.#hostLibraries = opened.hostLibraries;
     this.#hooks = hooks;
   }
 
@@ -241,7 +252,14 @@ class StartSequence {
     const directory = await createInstanceDirectory(config.directory);
     this.#directory = directory;
     this.#hooks.created?.(directory);
-    if (windows) await this.#checkWindowsPaths(directory);
+    const pathProblem = windows
+      ? windowsPathProblem(directory.path, await ansiCodePage())
+      : undefined;
+    if (pathProblem !== undefined) {
+      throw new StepError(
+        `The instance directory path ${directory.path} ${pathProblem}. Use another directory.`,
+      );
+    }
     this.#environment = childEnvironment(
       dirname(this.#installation.executables.postgres),
       directory.opensslConfiguration,
@@ -296,23 +314,6 @@ class StartSequence {
       bootstrapTimeout: config.timeouts.bootstrap,
       stopTimeout: config.timeouts.stop,
     });
-  }
-
-  /**
-   * Refuses paths that would reach PostgreSQL changed: `pg_ctl` passes the installation root and the instance
-   * directory through `cmd.exe`, and the programs open them in the ANSI code page.
-   */
-  async #checkWindowsPaths(directory: InstanceDirectory): Promise<void> {
-    const codePage = await ansiCodePage();
-    for (const [label, path] of [
-      ["installation", this.#installation.root],
-      ["instance directory", directory.path],
-    ] as const) {
-      const problem = windowsPathProblem(path, codePage);
-      if (problem !== undefined) {
-        throw new StepError(`The ${label} path ${path} ${problem}. Use another directory.`);
-      }
-    }
   }
 
   async #initdb(directory: InstanceDirectory): Promise<void> {
@@ -378,7 +379,10 @@ class StartSequence {
       );
     }
     if (result.code !== 0) {
-      throw new StepError(`initdb failed with ${describeExit(result)}.`, {
+      // initdb is the first program of every start, so a library that Windows does not find shows here.
+      const library = missingLibraryProblem(result.code, this.#hostLibraries);
+      const reason = library === undefined ? "" : " " + library;
+      throw new StepError(`initdb failed with ${describeExit(result)}.${reason}`, {
         exitCode: result.code ?? undefined,
         signal: result.signal ?? undefined,
         log: result.output,

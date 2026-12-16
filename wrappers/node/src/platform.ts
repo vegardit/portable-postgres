@@ -7,6 +7,7 @@
 
 /** Maps the host's operating system, CPU and C library to a native archive target. */
 import { existsSync } from "node:fs";
+import { release } from "node:os";
 import { UnsupportedPlatformError } from "./errors.ts";
 
 /** Every target that a native release provides an archive for. */
@@ -22,7 +23,7 @@ export const targets = [
 /** A native archive target: operating system, CPU architecture and, on Linux, C library. */
 export type Target = (typeof targets)[number];
 
-/** What target detection needs to know about a host; tests pass their own facts. */
+/** What target detection and the host check need to know about a host; tests pass their own facts. */
 export interface HostFacts {
   readonly platform: string;
   readonly arch: string;
@@ -30,6 +31,8 @@ export interface HostFacts {
   readonly glibcVersion?: string | undefined;
   /** Whether the musl dynamic loader for the host's CPU exists. */
   readonly muslLoader?: boolean | undefined;
+  /** The version of macOS's kernel, for example `24.6.0` on macOS 15. */
+  readonly darwinVersion?: string | undefined;
 }
 
 /** The musl loader names under `/lib`, by Node.js CPU name. */
@@ -38,9 +41,22 @@ const muslLoaders: Readonly<Record<string, string>> = {
   arm64: "/lib/ld-musl-aarch64.so.1",
 };
 
-/** Reads the facts of the running host. On Linux this creates a diagnostic report and checks one file. */
+let hostFacts: HostFacts | undefined;
+
+/**
+ * The facts of the running host, read once. The report that Linux needs for them stops this thread until every worker
+ * thread has answered, and a worker that waits for a program answers only when the program has ended.
+ */
 export function currentHostFacts(): HostFacts {
-  if (process.platform !== "linux") return { platform: process.platform, arch: process.arch };
+  hostFacts ??= readHostFacts();
+  return hostFacts;
+}
+
+/** Reads the facts of the running host. On Linux this creates a diagnostic report and checks one file. */
+function readHostFacts(): HostFacts {
+  const { platform, arch } = process;
+  if (platform === "darwin") return { platform, arch, darwinVersion: release() };
+  if (platform !== "linux") return { platform, arch };
   // Without its network part, the report does no reverse DNS lookup for the process's open sockets, which can
   // take seconds. The setting belongs to the caller, so it comes back afterwards. @types/node does not declare it.
   const settings = process.report as typeof process.report & { excludeNetwork: boolean };
@@ -53,10 +69,10 @@ export function currentHostFacts(): HostFacts {
   } finally {
     settings.excludeNetwork = excludeNetwork;
   }
-  const muslLoader = muslLoaders[process.arch];
+  const muslLoader = muslLoaders[arch];
   return {
-    platform: process.platform,
-    arch: process.arch,
+    platform,
+    arch,
     glibcVersion: typeof glibcVersion === "string" ? glibcVersion : undefined,
     muslLoader: muslLoader !== undefined && existsSync(muslLoader),
   };

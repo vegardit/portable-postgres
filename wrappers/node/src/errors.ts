@@ -12,6 +12,14 @@ import { describeError } from "./util.ts";
 /** How many problems an error message lists; the error's `problems` keeps all of them. */
 const maxListedProblems = 5;
 
+/** What an installation needs from the host and the host does not have. */
+export interface HostRequirement {
+  /** `glibc` or `macOS`. */
+  readonly name: string;
+  readonly found: string;
+  readonly required: string;
+}
+
 /** The host has no matching native archive, or it is below the archive's minimum. */
 export class UnsupportedPlatformError extends Error {
   override readonly name = "UnsupportedPlatformError";
@@ -21,16 +29,24 @@ export class UnsupportedPlatformError extends Error {
   readonly arch: string;
   /** The detected C library on Linux, `undefined` elsewhere or when none was detected. */
   readonly libc: "glibc" | "musl" | undefined;
+  /** The version that the host lacks, when an archive exists for it but the host is too old. */
+  readonly requirement: HostRequirement | undefined;
 
   constructor(
     message: string,
-    host: { platform: string; arch: string; libc?: "glibc" | "musl" | undefined },
+    host: {
+      platform: string;
+      arch: string;
+      libc?: "glibc" | "musl" | undefined;
+      requirement?: HostRequirement | undefined;
+    },
     options?: ErrorOptions,
   ) {
     super(message, options);
     this.platform = host.platform;
     this.arch = host.arch;
     this.libc = host.libc;
+    this.requirement = host.requirement;
   }
 }
 

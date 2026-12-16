@@ -5,36 +5,28 @@
  * SPDX-ArtifactOfProjectHomePage: https://github.com/vegardit/portable-postgres
  */
 
-/**
- * What this wrapper release accepts as a native installation, derived from the native release it pins.
- * `native-release.json` is a copy of that release's `portable-postgres-<version>.json` descriptor; its digests are
- * the trust anchors for the archives, so it changes only together with a wrapper release.
- */
-import nativeRelease from "./native-release.json" with { type: "json" };
-
-/** The pinned native release: version, tag, and URL, SHA-256 and size of each target's archive. */
-export const pinnedRelease: {
-  readonly version: string;
-  readonly tag: string;
-  readonly archives: Readonly<
-    Record<string, { readonly url: string; readonly sha256: string; readonly size: number }>
-  >;
-} = nativeRelease;
+/** What this wrapper release accepts as a native installation, and as the npm package that brings its archive. */
 
 /** The only artifact format this wrapper reads. */
 export const artifactFormat = "portable-postgres-native";
 export const artifactFormatVersion = 1;
 
-/** The PostgreSQL major version of the pinned release; an installation of another major is refused. */
-export const postgresqlMajor = Number(nativeRelease.version.split(".")[0]);
+/** The PostgreSQL major versions that this wrapper runs; an installation of another one is refused. */
+export const supportedMajors: readonly number[] = [18];
+
+/** The npm version of the oldest binaries package that this wrapper accepts: major, minor, packaging revision. */
+export const oldestBinaries = [18, 7, 1] as const;
+
+/** The range of the binaries package in this package's `peerDependencies`, which a test keeps equal to it. */
+export const binariesRange = `>=${oldestBinaries.join(".")} <${Math.max(...supportedMajors) + 1}`;
 
 /** The four programs that every installation must provide; the wrapper runs nothing else. */
 export const executableNames = ["postgres", "initdb", "pg_ctl", "psql"] as const;
 export type ExecutableName = (typeof executableNames)[number];
 
 /**
- * The extensions of the pinned release. An installation may add extensions but must not lack any of these,
- * because a newer native revision is accepted without a wrapper release.
+ * The extensions that every native release of the supported majors bundles. An installation may add extensions but
+ * must not lack any of these, because a newer native revision is accepted without a wrapper release.
  */
 export const requiredExtensions: readonly string[] = [
   "vector",
