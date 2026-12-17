@@ -21,8 +21,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
-import { isRecord } from "./util.ts";
+import { deletePatiently, isRecord } from "./util.ts";
 import { restrictToCurrentUser } from "./windows.ts";
 
 export interface InstanceDirectory {
@@ -82,8 +81,14 @@ export async function createInstanceDirectory(parent: string): Promise<InstanceD
  */
 const emptied = new WeakSet<InstanceDirectory>();
 
-/** Deletes the directory after checking that its `owner.json` holds this handle's token. */
-export async function deleteInstanceDirectory(directory: InstanceDirectory): Promise<void> {
+/**
+ * Deletes the directory after checking that its `owner.json` holds this handle's token. `patience` is for another
+ * program that holds something in it.
+ */
+export async function deleteInstanceDirectory(
+  directory: InstanceDirectory,
+  patience?: number,
+): Promise<void> {
   const ownerFile = join(directory.path, "owner.json");
   let owner: unknown;
   try {
@@ -92,7 +97,7 @@ export async function deleteInstanceDirectory(directory: InstanceDirectory): Pro
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       if (emptied.has(directory)) {
         // Without recursion: whatever appeared in the directory since it was emptied is not known to be the handle's.
-        await removeEmptyDirectory(directory.path);
+        await deletePatiently([() => removeEmptyDirectory(directory.path)], patience);
         return;
       }
       // A directory that is gone leaves nothing to delete, also for a handle that did not empty it, such as the
@@ -106,34 +111,28 @@ export async function deleteInstanceDirectory(directory: InstanceDirectory): Pro
   if (!isRecord(owner) || owner["token"] !== directory.token) {
     throw new Error(`${directory.path} belongs to another handle; it is not deleted.`);
   }
+  // The directory's own entries, listed once: what appears beside them while the deletion waits is not known to be the
+  // handle's. The content of data/ is the stopped server's, and goes as a whole.
+  const entries = (await readdir(directory.path)).filter(entry => entry !== "owner.json");
   // owner.json goes last, so that a delete that fails half-way can be tried again.
-  for (const entry of await readdir(directory.path)) {
-    if (entry !== "owner.json") {
-      await rm(join(directory.path, entry), { recursive: true, force: true, maxRetries: 3 });
-    }
-  }
-  emptied.add(directory);
-  // With the retries of the entries above, which rm grants only with recursive: another program can hold the file a
-  // moment on Windows, and a failed start's cleanup tries only once.
-  await rm(ownerFile, { recursive: true, force: true, maxRetries: 3 });
-  await removeEmptyDirectory(directory.path);
+  await deletePatiently([
+    ...entries.map(entry => () =>
+      rm(join(directory.path, entry), { recursive: true, force: true })
+    ),
+    () => {
+      emptied.add(directory);
+      return rm(ownerFile, { force: true });
+    },
+    () => removeEmptyDirectory(directory.path),
+  ], patience);
 }
 
-/** Error codes that Windows reports while another program briefly holds a directory or a file being deleted in it. */
-const transientRemovalCodes: ReadonlySet<string> = new Set(["EBUSY", "ENOTEMPTY", "EPERM"]);
-
-/** Removes an empty directory, retrying as `rm` does with `maxRetries: 3`; a directory that is gone counts as removed. */
+/** Removes an empty directory; one that is gone counts as removed. */
 async function removeEmptyDirectory(path: string): Promise<void> {
-  for (let attempt = 1;; attempt++) {
-    try {
-      await rmdir(path);
-      return;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code ?? "";
-      if (code === "ENOENT") return;
-      if (attempt > 3 || !transientRemovalCodes.has(code)) throw error;
-      await delay(100 * attempt);
-    }
+  try {
+    await rmdir(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
 }
 

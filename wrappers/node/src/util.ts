@@ -33,6 +33,48 @@ export async function pause(milliseconds: number, signal: AbortSignal): Promise<
   signal.throwIfAborted();
 }
 
+/**
+ * How long a rename or a deletion is tried again while another program is in its way, such as a virus scanner, which
+ * holds files on Windows for a moment.
+ */
+export const otherProgramPatience = 10_000;
+
+/** What a deletion reports while another program holds something in its way, or while too many files are open. */
+const transientDeletionCodes: ReadonlySet<string> = new Set([
+  "EBUSY",
+  "EMFILE",
+  "ENFILE",
+  "ENOTEMPTY",
+  "EPERM",
+]);
+
+/**
+ * Runs deletions one after the other, and repeats one while another program is in its way. They share the `patience`,
+ * which runs from the first failure, so that several obstacles do not add up.
+ *
+ * For a directory with content, `rm`'s own option `maxRetries` is no substitute: it waits again at every level of the
+ * tree, so that a single file that stays locked deep in a data directory took almost a minute.
+ */
+export async function deletePatiently(
+  deletions: Iterable<() => Promise<void>>,
+  patience = otherProgramPatience,
+): Promise<void> {
+  let giveUp: number | undefined;
+  for (const deletion of deletions) {
+    for (;;) {
+      try {
+        await deletion();
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code ?? "";
+        giveUp ??= performance.now() + patience;
+        if (!transientDeletionCodes.has(code) || performance.now() > giveUp) throw error;
+      }
+      await delay(100);
+    }
+  }
+}
+
 /** Whether `value` contains a control character, which no name, password, path or setting may contain. */
 export function hasControlCharacter(value: string): boolean {
   return /\p{Cc}/u.test(value);

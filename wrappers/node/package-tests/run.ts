@@ -16,9 +16,9 @@ import assert from "node:assert/strict";
 import { cp, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { setTimeout } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { hostTarget } from "../src/platform.ts";
+import { deletePatiently } from "../src/util.ts";
 import { type CommandResult, runCommand, runSuccessfully } from "./command.ts";
 import tools from "./package.json" with { type: "json" };
 import { readIndex } from "./packages.ts";
@@ -258,26 +258,10 @@ async function runCase(manager: PackageManager, example: Case): Promise<void> {
     if ((await serverDirectories(temporary)).length > 0) {
       console.error(`A server may still be running, so its files are kept: ${root}`);
     } else {
-      await remove(root);
-    }
-  }
-}
-
-/** Deletes a directory. Windows can keep a file locked for a moment after its program has ended. */
-async function remove(directory: string): Promise<void> {
-  // Not with the option `maxRetries`: it tries again at every level of the tree, which takes many minutes when a file
-  // deep in `node_modules` stays locked.
-  for (let attempt = 1;; attempt++) {
-    try {
-      await rm(directory, { recursive: true, force: true });
-      return;
-    } catch (error) {
-      if (attempt === 5) {
-        // Only reported: thrown, it would replace the error of the example.
-        console.error(`Could not delete ${directory}: ${String(error)}`);
-        return;
-      }
-      await setTimeout(attempt * 500);
+      // Only reported: thrown, it would replace the error of the example.
+      await deletePatiently([() => rm(root, { recursive: true, force: true })]).catch(
+        (error: unknown) => console.error(`Could not delete ${root}: ${String(error)}`),
+      );
     }
   }
 }

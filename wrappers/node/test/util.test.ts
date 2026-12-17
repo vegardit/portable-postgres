@@ -5,10 +5,10 @@
  * SPDX-ArtifactOfProjectHomePage: https://github.com/vegardit/portable-postgres
  */
 
-/** Checks the line splitting that the server log, error tails and onLog share. */
+/** Checks the line splitting that the server log, error tails and onLog share, and the repeated deletion. */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LineSplitter, maxLineLength, TextTail } from "../src/util.ts";
+import { deletePatiently, LineSplitter, maxLineLength, TextTail } from "../src/util.ts";
 
 function split(chunks: readonly Uint8Array[]): string[] {
   const lines: string[] = [];
@@ -49,4 +49,31 @@ test("keeps the last characters of a growing text", () => {
   assert.equal(tail.toString(), "5678901234");
   tail.append("x".repeat(30));
   assert.equal(tail.toString(), "x".repeat(10));
+});
+
+test("repeats a deletion only while another program is in its way, and only for a while", async () => {
+  let calls = 0;
+  const failing = (code: string, times: number) => (): Promise<void> => {
+    calls++;
+    return calls > times
+      ? Promise.resolve()
+      : Promise.reject(Object.assign(new Error(code), { code }));
+  };
+  await deletePatiently([failing("EBUSY", 2)]);
+  assert.equal(calls, 3);
+  // Without the right to delete something, waiting does not help.
+  calls = 0;
+  await assert.rejects(deletePatiently([failing("EACCES", 1)]), { code: "EACCES" });
+  assert.equal(calls, 1);
+  // The first one needs 100 ms of the 150, so the second one gets the rest. With 150 ms of its own, it would run three
+  // times.
+  calls = 0;
+  let later = 0;
+  const second = (): Promise<void> => {
+    later++;
+    return Promise.reject(Object.assign(new Error("EBUSY"), { code: "EBUSY" }));
+  };
+  await assert.rejects(deletePatiently([failing("EBUSY", 1), second], 150), { code: "EBUSY" });
+  assert.equal(calls, 2);
+  assert.ok(later <= 2, `The second deletion ran ${later} times.`);
 });

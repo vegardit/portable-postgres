@@ -33,7 +33,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { InstallError } from "./errors.ts";
 import { executableMode, fileMode } from "./extract.ts";
 import { installationPathProblem } from "./installation.ts";
-import { describeError, isRecord, pause } from "./util.ts";
+import { describeError, isRecord, otherProgramPatience, pause } from "./util.ts";
 
 const windows = process.platform === "win32";
 
@@ -291,7 +291,7 @@ export class CacheEntry {
    * the entry is there, nobody needs its locks any more, whoever holds them.
    */
   async publish(staging: string, signal: AbortSignal): Promise<void> {
-    const giveUp = performance.now() + renamePatience;
+    const giveUp = performance.now() + otherProgramPatience;
     for (;;) {
       signal.throwIfAborted();
       try {
@@ -315,9 +315,6 @@ export class CacheEntry {
     }
   }
 }
-
-/** How long a rename is tried again on Windows, where a virus scanner can hold a file that was just written. */
-const renamePatience = 10_000;
 
 /** What Windows reports for a name whose file or directory another program holds or is deleting. */
 const transientCodes: ReadonlySet<string> = new Set(["EPERM", "EACCES", "EBUSY"]);

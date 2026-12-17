@@ -10,10 +10,12 @@
  * directory, and the cmd.exe that PostgreSQL's programs run.
  */
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { childEnvironment, run } from "../src/child.ts";
+import { createInstanceDirectory, deleteInstanceDirectory } from "../src/instance-directory.ts";
 import {
   fromAnsiBytes,
   onlyUserGrant,
@@ -23,6 +25,7 @@ import {
   unchangedInCodePage,
   windowsPathProblem,
 } from "../src/windows.ts";
+import { holdDirectory } from "./directory-holder.ts";
 import { test } from "./windows-only.ts";
 
 test("reads the ANSI code page from the registry's answer", () => {
@@ -240,3 +243,44 @@ test(
     }
   },
 );
+
+test("waits only once for a program that holds something deep in the data, and keeps what appears meanwhile", async () => {
+  const parent = await mkdtemp(join(tmpdir(), "portable-postgres-directory-"));
+  const directory = await createInstanceDirectory(parent);
+  // As deep as a table's file.
+  const held = join(directory.data, "base", "5", "held");
+  await mkdir(held, { recursive: true });
+  let holder = await holdDirectory(held);
+  try {
+    const start = performance.now();
+    await assert.rejects(deleteInstanceDirectory(directory, 500), { code: "EBUSY" });
+    const seconds = (performance.now() - start) / 1000;
+    // Waiting at every level of the tree would multiply the half second.
+    assert.ok(seconds < 10, `It took ${seconds.toFixed(1)} s.`);
+    await holder.release();
+    // A program that is done after a moment, such as a virus scanner, does not keep the data. What appears meanwhile is
+    // not known to be the handle's, and stays.
+    const unknown = join(directory.path, "unknown");
+    // The deletion goes through the entries in the order of their names, so it has listed them once "a" is gone.
+    const first = join(directory.path, "a");
+    await writeFile(first, "");
+    holder = await holdDirectory(held);
+    const rejected = assert.rejects(deleteInstanceDirectory(directory, 3000), {
+      code: "ENOTEMPTY",
+    });
+    for (let waited = 0; await access(first).then(() => true, () => false); waited += 50) {
+      assert.ok(waited < 10_000, "The deletion did not begin.");
+      await delay(50);
+    }
+    await writeFile(unknown, "");
+    await holder.release();
+    await rejected;
+    assert.deepEqual(await readdir(directory.path), ["unknown"]);
+    await rm(unknown);
+    await deleteInstanceDirectory(directory);
+    assert.deepEqual(await readdir(parent), []);
+  } finally {
+    await holder.release();
+    await rm(parent, { recursive: true, force: true });
+  }
+});

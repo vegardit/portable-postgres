@@ -31,7 +31,7 @@ import {
   type SourceConfig,
 } from "./options.ts";
 import { hostTarget, type Target } from "./platform.ts";
-import { describeError, unlessAborted } from "./util.ts";
+import { deletePatiently, describeError, unlessAborted } from "./util.ts";
 
 /** Changes that only the wrapper's tests use; the package does not export them. */
 export interface InstallHooks {
@@ -143,7 +143,7 @@ export async function installArchive(
     const staging = await entry.stage();
     // Nothing writes to it any more by then. What cannot be deleted stays as a leftover, which must not hide an error.
     cleanup.defer(() =>
-      rm(staging, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
+      deletePatiently([() => rm(staging, { recursive: true, force: true })]).catch(() => {})
     );
     const lock = await entry.lock(limit, { ...defaultTimings, ...hooks.timings }, holder => {
       step = "waiting for another installer: " + holder;

@@ -280,7 +280,8 @@ it("refreshes the updater's own pins and reviews at the inspected remote tip", a
     tools.mockRestore();
     await rm(directory, { recursive: true, force: true });
   }
-}, 30_000);
+  // It starts dozens of Git processes, which takes long on a busy Windows host.
+}, 120_000);
 
 it("reads tag names from a tag lookup and refuses any other answer", () => {
   expect(tagNames([{ ref: "refs/tags/v1.2.0", node_id: "x" }, { ref: "refs/tags/v1.3.0" }]))

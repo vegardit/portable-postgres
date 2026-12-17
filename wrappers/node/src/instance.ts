@@ -70,11 +70,12 @@ export interface PostgresInstance extends AsyncDisposable {
   readonly dropDatabase: (name: string, options?: { force?: boolean | undefined }) => Promise<void>;
   /**
    * Stops the server and deletes the instance directory. Concurrent calls share one promise; a call after a
-   * rejection tries again. Resolves only after the server is proven stopped. Call it also after the server ended on
-   * its own: it then rejects with how the server ended, keeps the directory for diagnosis, and closes the server
-   * log. On Windows the stop first confirms the
-   * server's identity with a query, and sends nothing while it cannot, for example while every connection slot is
-   * taken or while a shutdown that something else started is under way.
+   * rejection tries again. Resolves only after the server is proven stopped. While another program keeps a file in the
+   * directory from being deleted, such as a virus scanner on Windows, it tries again for about ten seconds before it
+   * rejects. Call it also after the server ended on its own: it then rejects with how the server ended, keeps the
+   * directory for diagnosis, and closes the server log. On Windows the stop first confirms the server's identity with a
+   * query, and sends nothing while it cannot, for example while every connection slot is taken or while a shutdown that
+   * something else started is under way.
    */
   readonly stop: () => Promise<void>;
 }

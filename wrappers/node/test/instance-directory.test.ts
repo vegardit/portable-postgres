@@ -58,12 +58,13 @@ test("removes the emptied directory on a retry after its removal failed without 
   try {
     if (windows) holder = await holdDirectory(directory.path);
     else await chmod(parent, 0o500);
-    await assert.rejects(deleteInstanceDirectory(directory));
+    // A short patience, because the holder stays.
+    await assert.rejects(deleteInstanceDirectory(directory, 500));
     await assert.rejects(stat(join(directory.path, "owner.json")), { code: "ENOENT" });
     await release();
     // What appeared after the check is not known to be the handle's, so the retry does not delete it.
     await writeFile(join(directory.path, "later"), "");
-    await assert.rejects(deleteInstanceDirectory(directory), { code: "ENOTEMPTY" });
+    await assert.rejects(deleteInstanceDirectory(directory, 500), { code: "ENOTEMPTY" });
     await rm(join(directory.path, "later"));
     await deleteInstanceDirectory(directory);
     assert.deepEqual(await readdir(parent), []);
