@@ -11,6 +11,7 @@
 1. [Usage](#usage)
    1. [From a native archive](#usage-archive)
    1. [From npm](#usage-npm)
+      1. [One server for all Vitest tests](#usage-npm-vitest)
 1. [Versions](#versions)
 1. [Alternatives](#alternatives)
 1. [Contributing](#contributing)
@@ -227,6 +228,7 @@ npm install --save-dev @vegardit/portable-postgres @vegardit/portable-postgres-b
 ```
 
 The wrapper and the binaries package need Node.js 26.13.0 or newer.
+In a TypeScript project, also install `@types/pg`.
 
 You add two packages because the wrapper contains no PostgreSQL and does not fix its version.
 The binaries package brings PostgreSQL, so you update PostgreSQL and the wrapper independently.
@@ -249,36 +251,131 @@ To extract the archive yourself, `archivePath(target)` of the binaries package r
 Keep the extracted installation where only you or root can write:
 the wrapper runs its programs with your account's rights and does not check who may change them.
 
+#### <a name="usage-npm-vitest"></a>One server for all Vitest tests
+
+A start takes about one second on Linux and several seconds on Windows.
+So start one server for the whole test run, prepare a database on it once, and let each test file work on a copy.
+
+With [Vitest](https://vitest.dev/), start the server in a [global setup](https://vitest.dev/config/globalsetup) file:
+
+```ts
+// vitest.global-setup.ts, named by `test.globalSetup` in vitest.config.ts
+import pg from "pg";
+import type { TestProject } from "vitest/node";
+import { type ConnectionConfig, startPostgres } from "@vegardit/portable-postgres";
+
+declare module "vitest" {
+  export interface ProvidedContext {
+    postgres: ConnectionConfig;
+  }
+}
+
+export default async function setup(project: TestProject) {
+  // With `supervise`, the server also stops when Vitest is killed, but not when its supervisor is killed too.
+  const server = await startPostgres({ database: "app", supervise: true });
+  try {
+    await prepare(server.connectionConfig());
+  } catch (error) {
+    // Vitest calls the function returned below only when the setup succeeds.
+    await server.stop();
+    throw error;
+  }
+  project.provide("postgres", server.connectionConfig("postgres"));
+  return () => server.stop();
+}
+
+async function prepare(config: ConnectionConfig) {
+  const client = new pg.Client(config);
+  await client.connect();
+  try {
+    // Create your roles and your schema here.
+    await client.query("CREATE TABLE item (name text NOT NULL)");
+  } finally {
+    await client.end();
+  }
+}
+```
+
+A test file copies the prepared database and connects to the copy:
+
+```ts
+// item.test.ts
+import { randomUUID } from "node:crypto";
+import pg from "pg";
+import { afterAll, beforeAll, expect, inject, test } from "vitest";
+
+const server = inject("postgres");
+// Without this check, pg would connect to the server that PGHOST names.
+if (!server) throw new Error("The global setup did not run.");
+const database = `test_${randomUUID()}`;
+const db = new pg.Client({ ...server, database });
+
+beforeAll(async () => {
+  const admin = new pg.Client(server);
+  await admin.connect();
+  await admin.query(`CREATE DATABASE "${database}" TEMPLATE app`);
+  await admin.end();
+  await db.connect();
+});
+
+afterAll(() => db.end());
+
+test("stores an item", async () => {
+  await db.query("INSERT INTO item VALUES ('first')");
+  const { rows } = await db.query("SELECT name FROM item");
+  expect(rows).toEqual([{ name: "first" }]);
+});
+```
+
+- Let no test connect to the prepared database itself.
+  PostgreSQL refuses to copy a database while another session uses it.
+- Create roles only in the global setup.
+  They belong to the server, so all its databases share them.
+- A copy does not include what belongs to the database itself,
+  such as settings from `ALTER DATABASE ... SET` and rights from `GRANT ... ON DATABASE`.
+  Apply these to each copy if your tests need them.
+- You need not drop the copies.
+  They are deleted with the server, in watch mode only when you end Vitest.
+  Each copy takes at least 8 MB.
+
 ## <a name="versions"></a>Versions
 
-A native release is named after its PostgreSQL version and a packaging revision:
-`18.7-r1` is the first release of PostgreSQL 18.7, tagged `native-v18.7-r1`.
-The packaging revision counts the releases of one PostgreSQL version, for example after an extension update.
-The binaries package and its platform packages carry the same version in npm form: `18.7.1` for `18.7-r1`.
-The Node.js wrapper versions its own API independently of PostgreSQL,
-so you choose the PostgreSQL version through the binaries package.
+| Part                                   | Version                                    | Example                                       |
+| -------------------------------------- | ------------------------------------------ | --------------------------------------------- |
+| Native archives                        | PostgreSQL version and packaging revision  | `18.7-r1`, with the Git tag `native-v18.7-r1` |
+| Binaries package and platform packages | The same, in npm form                      | `18.7.1`                                      |
+| Node.js wrapper                        | Its own version, independent of PostgreSQL |                                               |
 
-Within PostgreSQL 18, a new minor version or packaging revision never removes an extension,
-raises a host requirement under [Platforms](#platforms),
-or adds a Windows system DLL to the [host requirements](docs/native-artifact.md#identity-and-compatibility).
+The packaging revision starts at 1 for each PostgreSQL version.
+It goes up when the same PostgreSQL version is released again, for example with an updated extension.
+
+In a Node.js project, the version of the binaries package selects the PostgreSQL version.
+
+Within PostgreSQL 18, a new minor version or packaging revision never:
+
+- removes an extension,
+- raises a host requirement under [Platforms](#platforms), or
+- adds a Windows system DLL to the [host requirements](docs/native-artifact.md#identity-and-compatibility).
+
 Such changes wait for the next major version of PostgreSQL.
 
 ## <a name="alternatives"></a>Alternatives
 
 portable-postgres is a native PostgreSQL server with a fixed set of extensions that runs without a container runtime or an installation.
-The table compares it with other ways to run PostgreSQL locally, as of November 2026.
+The table compares it with other ways to run PostgreSQL locally, as of December 2026.
 
 |                                                 | portable-postgres          | [Docker image](https://hub.docker.com/_/postgres)                                     | [PGlite](https://pglite.dev)                                                                     | [Zonky Embedded Postgres Binaries](https://github.com/zonkyio/embedded-postgres-binaries)                                              | [EDB installers](https://www.enterprisedb.com/downloads/postgres-postgresql-downloads)                                          |
 | ----------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | Runs as                                         | Native server              | Server in a container                                                                 | WebAssembly in a JavaScript runtime                                                              | Native server                                                                                                                          | Installed native server                                                                                                         |
 | Intended for                                    | Development and tests      | Any use, including production                                                         | Embedding in applications, tests                                                                 | Tests                                                                                                                                  | Any use, including production                                                                                                   |
+| PostgreSQL versions                             | 18                         | 18, 19 and older                                                                      | 19 (PGlite 0.6)                                                                                  | 18, 19 and older                                                                                                                       | 18, 19 and older                                                                                                                |
 | **Features:**                                   |                            |                                                                                       |                                                                                                  |                                                                                                                                        |                                                                                                                                 |
 | Works without a container runtime               | ✅                         | ❌                                                                                    | ✅                                                                                               | ✅                                                                                                                                     | ✅                                                                                                                              |
 | Logical backup tools                            | `pg_dump` and `pg_restore` | `pg_dump` and `pg_restore` inside the container                                       | `pgDump` via a [separate package](https://pglite.dev/docs/pglite-tools), restore via `pg.exec()` | ❌ Neither tool in the [reduced bundles](https://github.com/zonkyio/embedded-postgres-binaries/blob/master/scripts/repack-postgres.sh) | Both available with [Command Line Tools](https://www.enterprisedb.com/docs/supported-open-source/postgresql/installing/windows) |
 | `pg_dump` compression                           | gzip, LZ4                  | gzip, LZ4, Zstandard ([Alpine][docker-alpine-codecs], [Debian][debian-client-codecs]) | ❌ [`pgDump()`][pglite-dump] returns uncompressed SQL text                                       | `pg_dump` omitted                                                                                                                      | gzip, LZ4, Zstandard ([Windows][edb-windows-codecs], [macOS][edb-macos-codecs])                                                 |
-| ICU collations                                  | ✅                         | ✅                                                                                    | ✅                                                                                               | ✅                                                                                                                                     | ✅                                                                                                                              |
-| Multiple connections                            | ✅                         | ✅                                                                                    | ❌                                                                                               | ✅                                                                                                                                     | ✅                                                                                                                              |
-| TLS                                             | ✅                         | ✅                                                                                    | Not applicable                                                                                   | ✅                                                                                                                                     | ✅                                                                                                                              |
+| ICU collations                                  | ✅                         | ✅                                                                                    | ✅ Language-specific rules need a [separate package][pglite-icu]                                 | ✅                                                                                                                                     | ✅                                                                                                                              |
+| Multiple connections                            | ✅                         | ✅                                                                                    | ❌ One connection, which [`pglite-socket`][pglite-socket] can share between clients              | ✅                                                                                                                                     | ✅                                                                                                                              |
+| TLS                                             | ✅                         | ✅                                                                                    | Not needed inside the process, ❌ with `pglite-socket`                                           | ✅                                                                                                                                     | ✅                                                                                                                              |
 | **Extensions:**                                 |                            |                                                                                       |                                                                                                  |                                                                                                                                        |                                                                                                                                 |
 | pgvector, pg_textsearch, pgTAP, PGMQ            | ✅ Included                | ❌ Not included                                                                       | ✅ Separate npm packages                                                                         | ❌ Not included                                                                                                                        | ❌ Not included                                                                                                                 |
 | HypoPG, plpgsql_check, pg_partman               | ✅ Included                | ❌ Not included                                                                       | ✅ Separate npm packages                                                                         | ❌ Not included                                                                                                                        | ❌ Not included                                                                                                                 |
@@ -289,6 +386,7 @@ The table compares it with other ways to run PostgreSQL locally, as of November 
 | Linux x64 (glibc)                               | ✅                         | ✅                                                                                    | ✅                                                                                               | ✅                                                                                                                                     | ❌                                                                                                                              |
 | Linux arm64 (glibc)                             | ✅                         | ✅                                                                                    | ✅ via WebAssembly                                                                               | ✅ [ARM64 bundle][zonky-arm64]                                                                                                         | ❌                                                                                                                              |
 | Linux x64 (musl)                                | ✅                         | ✅                                                                                    | ✅                                                                                               | ✅                                                                                                                                     | ❌                                                                                                                              |
+| Linux arm64 (musl)                              | ✅                         | ✅                                                                                    | ✅ via WebAssembly                                                                               | ✅                                                                                                                                     | ❌                                                                                                                              |
 | Windows x64                                     | ✅                         | In a Linux VM                                                                         | ✅                                                                                               | ✅                                                                                                                                     | ✅                                                                                                                              |
 | macOS arm64                                     | ✅                         | In a Linux VM                                                                         | ✅                                                                                               | ✅                                                                                                                                     | ✅                                                                                                                              |
 
@@ -299,12 +397,17 @@ For Linux, [EDB directs users to distribution packages][edb-downloads].
 
 You can add extensions to the Docker image by building your own image on top of it.
 
+The npm package [embedded-postgres](https://github.com/leinelissen/embedded-postgres) brings Zonky's binaries to Node.js.
+[postgresql-binaries](https://github.com/theseus-rs/postgresql-binaries) by theseus-rs also has native archives for all platforms in this table.
+
 [zonky-platforms]: https://github.com/zonkyio/embedded-postgres-binaries/blob/1505e3c756468d90df061b25b94e3942015fd31e/build.gradle#L76-L110
 [zonky-linux-build]: https://github.com/zonkyio/embedded-postgres-binaries/blob/1505e3c756468d90df061b25b94e3942015fd31e/scripts/build-postgres-debian.sh#L76-L96
 [edb-downloads]: https://www.enterprisedb.com/downloads/postgres-postgresql-downloads
-[zonky-arm64]: https://central.sonatype.com/artifact/io.zonky.test.postgres/embedded-postgres-binaries-linux-arm64v8
+[zonky-arm64]: https://central.sonatype.com/artifact/io.zonky.test.postgres/embedded-postgres-binaries-linux-arm64v8/18.7.0
 [docker-alpine-codecs]: https://github.com/docker-library/postgres/blob/master/Dockerfile-alpine.template
 [debian-client-codecs]: https://packages.debian.org/sid/postgresql-client-18
+[pglite-icu]: https://pglite.dev/docs/localesupport
+[pglite-socket]: https://pglite.dev/docs/pglite-socket#limitations-and-tips
 [pglite-dump]: https://github.com/electric-sql/pglite/blob/main/packages/pglite-tools/src/pg_dump.ts
 [edb-windows-codecs]: https://github.com/EnterpriseDB/edb-installers/blob/REL-18/server/scripts/windows/meson.bat
 [edb-macos-codecs]: https://github.com/EnterpriseDB/edb-installers/blob/REL-18/server/scripts/osx/compile.sh
