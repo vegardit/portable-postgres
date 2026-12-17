@@ -1,0 +1,19 @@
+{
+  "name": "@vegardit/portable-postgres-helper",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Stands for a package that uses the wrapper. Only the tests install it.",
+  "type": "module",
+  "exports": "./index.js",
+  "dependencies": {
+    "@vegardit/portable-postgres": "*"
+  },
+  "peerDependencies": {
+    "@vegardit/portable-postgres-binaries": "*"
+  },
+  "peerDependenciesMeta": {
+    "@vegardit/portable-postgres-binaries": {
+      "optional": true
+    }
+  }
+}

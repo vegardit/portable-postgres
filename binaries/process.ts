@@ -26,8 +26,9 @@ const ownGroup = process.platform !== "win32";
 /**
  * Stops a child and everything it started. Killing only the direct child would leave compilers
  * running, because neither cmd.exe nor a shell passes its termination on to the programs it runs.
+ * On Linux and macOS, the child must have been started `detached`, as the leader of its group.
  */
-function stopTree(child: ChildProcess, signal: NodeJS.Signals): void {
+export function stopTree(child: ChildProcess, signal: NodeJS.Signals): void {
   if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === "win32") {
     const taskkill = join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "taskkill.exe");

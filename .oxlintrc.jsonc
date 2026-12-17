@@ -25,6 +25,8 @@
     "binaries/output/**",
     "dist/**",
     "node_modules/**",
+    // They import packages that only the projects of `package-tests/run.ts` have, so type-aware rules cannot check them.
+    "wrappers/node/package-tests/examples/**",
   ],
   // Every file in this repository is Node.js build tooling or its tests.
   "env": {

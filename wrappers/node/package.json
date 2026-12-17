@@ -28,7 +28,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "check": "pnpm typecheck && pnpm package && pnpm test",
-    "package": "pnpm build && pnpm pack --silent --out wrapper.tgz && node consumer/check-package.ts wrapper.tgz",
+    "package": "pnpm build && pnpm pack --silent --out wrapper.tgz && node package-tests/check-package.ts wrapper.tgz",
     "test": "node --test --test-force-exit \"test/**/*.test.ts\"",
     "typecheck": "tsc -p tsconfig.json"
   },

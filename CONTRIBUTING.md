@@ -228,7 +228,7 @@ If release validation failed because a review is incomplete, CI has already uplo
 Pull requests that change only Markdown, the stale-issue workflow or the Node.js wrapper skip native builds.
 For them, the Build workflow runs `pnpm check` through the [Documentation workflow](.github/workflows/docs.yml).
 When a pull request changes the wrapper or its inputs, the Build workflow also runs the [Wrapper workflow](.github/workflows/wrapper.yml),
-which tests the wrapper with the released archives.
+which tests the wrapper with the released archives, and its npm packages in new projects.
 
 **Download a candidate.** Sign in to GitHub and open the workflow run.
 The `portable-postgres-<target>` artifact contains the archive and its checksum and is available for 14 days.
@@ -352,6 +352,36 @@ To get both values:
    ```
 
 On Linux and macOS, run the tests as an unprivileged user, because PostgreSQL refuses to run as root.
+
+### Wrapper tests in new projects
+
+These tests install the npm packages into new projects, as users do, and run the files in `wrappers/node/package-tests/examples` there.
+They need network access, because the projects also install packages from npm, and one test downloads PostgreSQL from GitHub.
+CI runs them with npm on every platform, and with pnpm, Bun and Yarn on Linux x64.
+
+The test `supplied-installation` needs the variable `PORTABLE_POSTGRES_TEST_INSTALLATION`.
+[Wrapper tests with a release archive](#wrapper-tests-with-a-release-archive) describes how to get its value.
+
+1. Download the six archives of a release and its `portable-postgres-<version>.json` into one directory.
+   The tag is in `wrappers/node/test/native-release.json`.
+   The [GitHub CLI](https://cli.github.com) needs a login for this, see `gh auth login`.
+
+   ```sh
+   gh release download <tag> --repo vegardit/portable-postgres --dir <directory> --pattern "*-linux-*.tar.gz" --pattern "*-macos-*.tar.gz" --pattern "*.zip" --pattern "*[0-9].json"
+   ```
+
+2. Pack the npm packages:
+
+   ```sh
+   node wrappers/node/package-tests/pack.ts <directory> <new directory>
+   ```
+
+3. Run the tests with `npm`, `pnpm`, `bun` or `yarn`, which must be version 4.
+   Add names, such as `quick-start`, to run only some of them:
+
+   ```sh
+   node wrappers/node/package-tests/run.ts <new directory> npm
+   ```
 
 ### Source pins and native builds
 

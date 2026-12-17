@@ -17,7 +17,10 @@ updates:
       - pinned
 
   - package-ecosystem: npm
-    directory: /
+    directories:
+      - /
+      # What the wrapper's test projects install, and Bun and Yarn for them. It is outside the pnpm workspace.
+      - /wrappers/node/package-tests
     schedule:
       interval: weekly
       day: monday

@@ -1,0 +1,13 @@
+{
+  "name": "package-test-tools",
+  "private": true,
+  "description": "The versions of other packages that the test projects and CI install. Nothing installs this package itself.",
+  "type": "module",
+  "dependencies": {
+    "@yarnpkg/cli-dist": "4.19.0",
+    "bun": "1.4.2",
+    "pg": "8.23.1",
+    "vite": "8.4.4",
+    "vitest": "5.1.2"
+  }
+}
