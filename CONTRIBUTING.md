@@ -320,7 +320,7 @@ Merging into `main` records the approval.
 - `pnpm build`: type-check the native build tools without emitting files.
 - `pnpm typecheck`: check the build tooling and tests.
 - `pnpm test`: run build-tool regression tests directly from source with Vitest.
-- `pnpm wrapper:check`: type-check, build and test the Node.js wrapper.
+- `pnpm wrapper:check`: type-check, build and test the Node.js wrapper, and check the files and the manifest of its npm package.
   To also test it with real servers, see [Wrapper tests with a release archive](#wrapper-tests-with-a-release-archive).
 - `pnpm check`: run the formatting, lint, type, and unit checks, including the wrapper's.
 

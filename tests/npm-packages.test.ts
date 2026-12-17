@@ -136,9 +136,17 @@ it("makes a binaries package and one data-only platform package per target", asy
   await expect(readFile(join(binaries, "descriptor.json"), "utf8")).resolves.toBe(
     await readFile(join(assets, descriptorName), "utf8"),
   );
-  expect((await readdir(binaries)).sort()).toEqual(
-    [...manifest.files, "README.md", "package.json"].sort(),
-  );
+  const binariesFiles = [
+    "LICENSE.txt",
+    "README.md",
+    "descriptor.json",
+    "index.d.ts",
+    "index.js",
+    "package.json",
+  ];
+  expect((await readdir(binaries)).sort()).toEqual(binariesFiles);
+  // npm packs the README and the manifest even when `files` does not list them.
+  expect([...manifest.files, "README.md", "package.json"].sort()).toEqual(binariesFiles);
 
   for (const target of artifactTargets) {
     const platform = join(output, target);
@@ -158,9 +166,9 @@ it("makes a binaries package and one data-only platform package per target", asy
       target.startsWith("linux-") ? [target.split("-")[2]] : undefined,
     );
     // No JavaScript: nothing of a platform package runs before its archive's digest is checked.
-    const files = (await readdir(platform)).sort();
-    expect(files).toEqual([...platformManifest.files, "README.md", "package.json"].sort());
-    expect(files.filter(file => /\.[cm]?js$/.test(file))).toEqual([]);
+    const platformFiles = ["LICENSE.md", "LICENSE.txt", "README.md", "package.json", name];
+    expect((await readdir(platform)).sort()).toEqual(platformFiles);
+    expect([...platformManifest.files, "README.md", "package.json"].sort()).toEqual(platformFiles);
     await expect(readFile(join(platform, name))).resolves.toEqual(
       await readFile(join(assets, name)),
     );
