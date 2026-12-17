@@ -38,3 +38,27 @@ updates:
       - dependencies
       - npm
       - pinned
+
+  # What the wrapper's test projects install, and Bun and Yarn for them.
+  - package-ecosystem: npm
+    directory: /wrappers/node/package-tests
+    # All packages of that package.json. Without the list, Dependabot takes the packages in the pnpm workspace's files
+    # above for this directory's own, and fails because it can update those only from the root.
+    allow:
+      - dependency-name: "@yarnpkg/cli-dist"
+      - dependency-name: bun
+      - dependency-name: pg
+      - dependency-name: vite
+      - dependency-name: vitest
+    schedule:
+      interval: weekly
+      day: monday
+      time: "14:00"
+    commit-message:
+      prefix: build
+      prefix-development: build
+      include: scope
+    labels:
+      - dependencies
+      - npm
+      - pinned

@@ -13,29 +13,12 @@
  */
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
-import { readArchive } from "../src/archive.ts";
-
-interface Manifest {
-  readonly license?: string;
-  readonly types: string;
-  readonly bin: Readonly<Record<string, string>>;
-  readonly exports: Readonly<Record<string, string | Readonly<Record<string, string>>>>;
-  readonly dependencies?: unknown;
-  readonly optionalDependencies?: unknown;
-  readonly peerDependencies?: Readonly<Record<string, string>>;
-  readonly peerDependenciesMeta?: unknown;
-  readonly preferUnplugged?: boolean;
-}
+import { type Manifest, readTarball } from "./packages.ts";
 
 const [tarball] = process.argv.slice(2);
 if (tarball === undefined) throw new Error("Expected the path of the package's tarball.");
 
-const files = new Map<string, Uint8Array>();
-// Any target but Windows selects the reader for `.tar.gz`.
-for await (const entry of readArchive(await readFile(tarball), "linux-x64-glibc")) {
-  assert.equal(entry.kind, "file", `${entry.path} is no plain file`);
-  files.set(entry.path.replace(/^package\//, ""), await entry.content());
-}
+const files = await readTarball(await readFile(tarball));
 
 // Only the sources: macOS, for example, puts a `.DS_Store` into folders.
 const sources = (await readdir(new URL("../src", import.meta.url)))

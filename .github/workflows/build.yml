@@ -79,7 +79,7 @@ jobs:
             if git diff --quiet --no-renames --ignore-submodules=none HEAD^1 HEAD -- \
               ':(glob)wrappers/**' ':(glob).github/workflows/wrapper.yml' \
               ':(glob)binaries/fetch-release.ts' ':(glob)tests/fetch-release.test.ts' \
-              ':(glob)package.json' ':(glob)pnpm-lock.yaml' ':(glob)pnpm-workspace.yaml'; then
+              ':(glob)binaries/npm/**' ':(glob)package.json' ':(glob)pnpm-lock.yaml' ':(glob)pnpm-workspace.yaml'; then
               wrapper=false
             else
               status=$?

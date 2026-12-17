@@ -4,7 +4,8 @@
 # SPDX-ArtifactOfProjectHomePage: https://github.com/vegardit/portable-postgres
 #
 # Tests the Node.js wrapper on every target against the archives of the native release that
-# wrappers/node/test/native-release.json pins. Wrapper-only changes reuse the released archives.
+# wrappers/node/test/native-release.json pins, and the npm packages made of both in new projects.
+# Wrapper-only changes reuse the released archives.
 # Pushes start this workflow directly. For pull requests and merge groups, the Build workflow calls it, so
 # that its required check covers these tests.
 #
@@ -26,8 +27,7 @@ on: # https://docs.github.com/en/actions/reference/workflows-and-actions/events-
       - ".github/workflows/wrapper.yml"
       - "binaries/fetch-release.ts"
       - "tests/fetch-release.test.ts"
-      # Not binaries/npm/index.js, which the tests use too: a change to it starts the Build workflow, whose
-      # `pnpm check` runs them on Windows, macOS and Linux.
+      - "binaries/npm/**"
       # The workspace files that select the wrapper's tools, such as the TypeScript catalog.
       - "package.json"
       - "pnpm-lock.yaml"
@@ -53,9 +53,72 @@ jobs:
     uses: ./.github/workflows/docs.yml
 
   ###########################################################
+  pack:
+    ###########################################################
+    # Once for all targets, so that every test job installs the same packages.
+    name: Pack npm packages
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Git Checkout
+        # https://github.com/actions/checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Install: Node.js"
+        # https://github.com/actions/setup-node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+
+      - name: "Install: Python"
+        # The package build reads the Windows archive with it.
+        # https://github.com/actions/setup-python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: ".python-version"
+
+      - name: "Install: pnpm"
+        # https://github.com/pnpm/action-setup
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: "Install: Node.js dependencies"
+        run: pnpm install --frozen-lockfile
+
+      - name: "Build: npm packages"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release=wrappers/node/test/native-release.json
+          tag=$(node -p 'require("./" + process.argv[1]).tag' "$release")
+          assets=$RUNNER_TEMP/assets
+          # Forks have no releases of their own.
+          gh release download "$tag" --repo vegardit/portable-postgres --dir "$assets" \
+            --pattern "*-linux-*.tar.gz" --pattern "*-macos-*.tar.gz" --pattern "*.zip"
+          # The package build checks every archive against the digests of this pinned descriptor.
+          cp "$release" "$assets/portable-postgres-${tag#native-v}.json"
+          node wrappers/node/package-tests/pack.ts "$assets" "$RUNNER_TEMP/npm-packages"
+
+      - name: "Share: npm packages"
+        # https://github.com/actions/upload-artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # Not portable-postgres-*, which the release workflow takes for native archives.
+          name: npm-packages
+          path: ${{ runner.temp }}/npm-packages
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          # A rerun of only the failed jobs, also days later, does not pack again.
+          retention-days: 14
+
+  ###########################################################
   test:
     ###########################################################
     name: Test (${{ matrix.target }}, Node ${{ matrix.node.name }})
+    needs: pack
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
 
@@ -137,6 +200,7 @@ jobs:
       # The wrapper itself installs the archive, through the npm packages of a test project, and all tests run on
       # the result.
       - name: "Test: wrapper against the released archive"
+        id: wrapper
         env:
           ARCHIVE: ${{ steps.archive.outputs.archive }}
           LIBC: ${{ matrix.libc }}
@@ -171,6 +235,7 @@ jobs:
             installation=$(in_image \
               --mount "type=bind,source=$RUNNER_TEMP/provisioned,target=/provisioned" \
               "$IMAGE" node test/provision.ts /archive /provisioned/cache)
+            echo "installation=$installation" >> "$GITHUB_OUTPUT"
             run_tests() {
               in_image --user nobody \
                 --mount "type=bind,source=$RUNNER_TEMP/provisioned,target=/provisioned,readonly" \
@@ -191,5 +256,50 @@ jobs:
           node --version
           cd wrappers/node
           installation=$(node test/provision.ts "$ARCHIVE" "$RUNNER_TEMP/provisioned/cache")
+          echo "installation=$installation" >> "$GITHUB_OUTPUT"
           PORTABLE_POSTGRES_TEST_INSTALLATION="$installation" PORTABLE_POSTGRES_TEST_ARCHIVE="$ARCHIVE" \
             node --run test
+
+      - name: "Download: npm packages"
+        # https://github.com/actions/download-artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-packages
+          path: ${{ runner.temp }}/npm-packages
+
+      - name: "Test: npm packages in new projects"
+        env:
+          PORTABLE_POSTGRES_TEST_INSTALLATION: ${{ steps.wrapper.outputs.installation }}
+          LIBC: ${{ matrix.libc }}
+          IMAGE: ${{ matrix.node.image }}
+        run: |
+          if [[ $LIBC == musl ]]; then
+            # With network, unlike the tests above, because the projects also install packages from npm. The account
+            # has no home directory of its own.
+            docker run --rm --user nobody --env HOME=/tmp --env PORTABLE_POSTGRES_TEST_INSTALLATION \
+              --mount "type=bind,source=$PWD,target=/workspace,readonly" \
+              --mount "type=bind,source=$RUNNER_TEMP/npm-packages,target=/npm-packages,readonly" \
+              --mount "type=bind,source=$RUNNER_TEMP/provisioned,target=/provisioned,readonly" \
+              "$IMAGE" node /workspace/wrappers/node/package-tests/run.ts /npm-packages npm
+            exit
+          fi
+          node wrappers/node/package-tests/run.ts "$RUNNER_TEMP/npm-packages" npm
+
+      - name: "Test: npm packages with pnpm, Bun and Yarn"
+        # On one target, because they differ in how they lay out the packages, not in what runs on a platform. With the
+        # fixed Node.js version: Yarn uses an experimental interface of Node.js, which a new release can break.
+        if: matrix.target == 'linux-x64-glibc' && !matrix.node.latest
+        env:
+          PORTABLE_POSTGRES_TEST_INSTALLATION: ${{ steps.wrapper.outputs.installation }}
+        run: |
+          version() {
+            node -p 'require("./wrappers/node/package-tests/package.json").dependencies[process.argv[1]]' "$1"
+          }
+          # The runner's own Yarn is version 1. pnpm is installed already. Bun does not start without its install script.
+          npm install --global --allow-scripts=bun \
+            "bun@$(version bun)" "@yarnpkg/cli-dist@$(version @yarnpkg/cli-dist)"
+          failed=0
+          for manager in pnpm bun yarn; do
+            node wrappers/node/package-tests/run.ts "$RUNNER_TEMP/npm-packages" "$manager" || failed=1
+          done
+          exit "$failed"

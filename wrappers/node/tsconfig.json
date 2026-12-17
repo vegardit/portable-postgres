@@ -18,5 +18,7 @@
     "forceConsistentCasingInFileNames": true,
     "noEmit": true
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "consumer/**/*.ts"]
+  "include": ["src/**/*.ts", "test/**/*.ts", "package-tests/**/*.ts"],
+  // They import packages that only the projects of `package-tests/run.ts` have.
+  "exclude": ["package-tests/examples"]
 }
