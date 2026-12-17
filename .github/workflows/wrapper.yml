@@ -143,9 +143,22 @@ jobs:
           IMAGE: ${{ matrix.node.image }}
         run: |
           if [[ $LIBC == musl ]]; then
+            # The runner can cache an older image, so this always pulls.
+            # The waits add up to almost four minutes, so that a short outage of Docker Hub does not fail the job.
+            for ((attempt = 1; ; attempt++)); do
+              if docker pull --quiet "$IMAGE"; then break; fi
+              if [[ $attempt -ge 5 ]]; then
+                echo "::error::Could not download $IMAGE in $attempt attempts." \
+                  "If https://www.dockerstatus.com shows an outage, rerun the failed jobs once it is over."
+                exit 1
+              fi
+              delay=$((15 * 2 ** (attempt - 1)))
+              echo "Could not download $IMAGE, next attempt in $delay seconds"
+              sleep "$delay"
+            done
+
             # The tests run under the image's musl Node.js, unprivileged as the wrapper requires; a container
-            # job would run its steps as root. The pull, because the runner can cache an older image.
-            docker pull --quiet "$IMAGE"
+            # job would run its steps as root.
             in_image() {
               docker run --rm --network none \
                 --mount "type=bind,source=$PWD,target=/workspace" \
