@@ -1,0 +1,16 @@
+{
+  // A strict project, as a user's can be. Without skipLibCheck, the declarations of the wrapper and of the binaries
+  // package are checked as well, against these settings.
+  "compilerOptions": {
+    "strict": true,
+    "exactOptionalPropertyTypes": true,
+    "noUncheckedIndexedAccess": true,
+    "skipLibCheck": false,
+    "target": "esnext",
+    "module": "nodenext",
+    "types": ["node"],
+    "verbatimModuleSyntax": true,
+    "noEmit": true
+  },
+  "include": ["*.ts"]
+}

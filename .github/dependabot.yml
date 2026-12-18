@@ -43,13 +43,14 @@ updates:
   - package-ecosystem: npm
     directory: /wrappers/node/package-tests
     # All packages of that package.json. Without the list, Dependabot takes the packages in the pnpm workspace's files
-    # above for this directory's own, and fails because it can update those only from the root.
+    # above for this directory's own, and fails because it can update those only from the root. For the same reason, the
+    # package.json names none of the workspace's packages: run.ts takes those from the workspace.
     allow:
+      - dependency-name: "@types/pg"
       - dependency-name: "@yarnpkg/cli-dist"
       - dependency-name: bun
       - dependency-name: pg
       - dependency-name: vite
-      - dependency-name: vitest
     schedule:
       interval: weekly
       day: monday

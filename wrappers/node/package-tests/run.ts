@@ -14,6 +14,7 @@
  */
 import assert from "node:assert/strict";
 import { cp, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -36,15 +37,38 @@ const platform = `${wrapper}-${hostTarget()}`;
 const binariesVersion = (await readIndex(packages))
   .find(({ manifest }) => manifest.name === binaries)?.manifest.version ?? "";
 const postgres = `PostgreSQL ${binariesVersion.split(".").slice(0, 2).join(".")} `;
+
+/**
+ * A package of the workspace in the version that it has installed. Not in this directory's package.json: Dependabot
+ * updates a package that the workspace lists, too, only from the root, and fails here.
+ */
+function fromWorkspace(name: string): string {
+  try {
+    const manifest = createRequire(import.meta.url)(`${name}/package.json`) as { version: string };
+    return `${name}@${manifest.version}`;
+  } catch (error) {
+    throw new Error(`Run pnpm install first: the test projects install the workspace's ${name}.`, {
+      cause: error,
+    });
+  }
+}
+
 const pg = `pg@${tools.dependencies.pg}`;
-const vitest = `vitest@${tools.dependencies.vitest}`;
+const vitest = fromWorkspace("vitest");
 // Vitest's peer. The other package managers would install it unasked, Yarn does not.
 const vite = `vite@${tools.dependencies.vite}`;
+const typesNode = fromWorkspace("@types/node");
+const typesPg = `@types/pg@${tools.dependencies["@types/pg"]}`;
+const typescript = fromWorkspace("typescript");
+// The newest 5.x. Its line gets no more releases, so Dependabot need not update it.
+const typescript5 = "typescript@5.9.3";
 
 interface PackageManager {
   readonly install: string;
   /** The option that leaves out optional packages, if it has one. */
   readonly withoutOptional?: string;
+  /** Whether the packages are in `node_modules`, where every tool finds them. */
+  readonly nodeModules: boolean;
   /** The variables that give it caches below a directory. */
   readonly caches: (directory: string) => Record<string, string>;
   /** The project's files that make it use a registry for our packages. */
@@ -57,6 +81,7 @@ interface PackageManager {
 
 /** What the package managers have in common that make a `node_modules` directory. */
 const withNodeModules = {
+  nodeModules: true,
   // Only our packages come from the local registry.
   settings: (registry: string) => ({ ".npmrc": `@vegardit:registry=${registry}\n` }),
   node: "node",
@@ -88,6 +113,7 @@ const managers: Readonly<Record<string, PackageManager>> = {
   // Version 4 with Plug'n'Play, its default: no node_modules, and most packages stay in ZIP files.
   yarn: {
     install: "yarn add --dev",
+    nodeModules: false,
     caches: directory => ({ YARN_GLOBAL_FOLDER: directory }),
     settings: registry => ({
       // JSON is YAML, too.
@@ -122,6 +148,8 @@ interface Case {
   /** What the user installs, by name. */
   readonly install: readonly string[];
   readonly omitOptional?: true;
+  /** For a tool that finds packages only in `node_modules`. */
+  readonly needsNodeModules?: true;
   /** The packages of ours that the package manager has to download for that, and no others. */
   readonly downloads: readonly string[];
   readonly check: (project: Project) => Promise<void>;
@@ -130,6 +158,20 @@ interface Case {
 function expectOutput({ code, output }: CommandResult, text: string | RegExp): void {
   assert.equal(code, 0, output);
   assert.match(output, typeof text === "string" ? new RegExp(RegExp.escape(text)) : text);
+}
+
+/** Checks all examples with `compiler` and the settings of `tsconfig.json`. */
+function typeCheck(compiler: string): Case {
+  return {
+    install: [wrapper, binaries, pg, typesPg, typesNode, vitest, vite, compiler],
+    downloads: [wrapper, binaries, platform],
+    check: async ({ manager, run }) => {
+      const result = await run(`${manager.command("tsc")} --listFiles`);
+      // Without them in the program, a check that passed would say nothing about them.
+      expectOutput(result, /portable-postgres[\\/]dist[\\/]index\.d\.ts/);
+      expectOutput(result, /portable-postgres-binaries[\\/]index\.d\.ts/);
+    },
+  };
 }
 
 const cases: Readonly<Record<string, Case>> = {
@@ -165,6 +207,10 @@ const cases: Readonly<Record<string, Case>> = {
       expectOutput(await run(`${command} info`, offline), `binaries package: ${binariesVersion}`);
     },
   },
+  // TypeScript 7 does not find packages through Yarn's Plug'n'Play, 7.1.2 not even @types/node. Yarn patches
+  // TypeScript 5 for it, so the next case covers Plug'n'Play.
+  "types": { ...typeCheck(typescript), needsNodeModules: true },
+  "types-typescript-5": typeCheck(typescript5),
   // A package that uses the wrapper, such as a company's test helpers. The application lists only that package and the
   // binaries package, and is started from another directory.
   "nested": {
@@ -278,7 +324,8 @@ if (manager === undefined) {
   throw new Error(`Expected a package manager: ${Object.keys(managers).join(", ")}.`);
 }
 const possible = Object.keys(cases).filter(name =>
-  manager.withoutOptional !== undefined || cases[name]?.omitOptional !== true
+  (manager.withoutOptional !== undefined || cases[name]?.omitOptional !== true)
+  && (manager.nodeModules || cases[name]?.needsNodeModules !== true)
 );
 for (const name of selected.length === 0 ? possible : selected) {
   const example = cases[name];

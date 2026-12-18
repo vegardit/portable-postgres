@@ -356,11 +356,17 @@ On Linux and macOS, run the tests as an unprivileged user, because PostgreSQL re
 ### Wrapper tests in new projects
 
 These tests install the npm packages into new projects, as users do, and run the files in `wrappers/node/package-tests/examples` there.
-They need network access, because the projects also install packages from npm, and one test downloads PostgreSQL from GitHub.
 CI runs them with npm on every platform, and with pnpm, Bun and Yarn on Linux x64.
+They need network access: the projects install packages from npm, and one test downloads PostgreSQL from GitHub.
 
-The test `supplied-installation` needs the variable `PORTABLE_POSTGRES_TEST_INSTALLATION`.
-[Wrapper tests with a release archive](#wrapper-tests-with-a-release-archive) describes how to get its value.
+- The README's examples for npm are among these files.
+  `pnpm check` fails when the two differ, so change both alike.
+- The tests `types` and `types-typescript-5` check all TypeScript examples with a strict `tsconfig.json`,
+  including the type declarations of the packages.
+- The test `supplied-installation` needs the variable `PORTABLE_POSTGRES_TEST_INSTALLATION`.
+  [Wrapper tests with a release archive](#wrapper-tests-with-a-release-archive) describes how to get its value.
+
+To run them:
 
 1. Download the six archives of a release and its `portable-postgres-<version>.json` into one directory.
    The tag is in `wrappers/node/test/native-release.json`.
