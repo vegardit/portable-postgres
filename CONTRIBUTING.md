@@ -358,6 +358,7 @@ On Linux and macOS, run the tests as an unprivileged user, because PostgreSQL re
 These tests install the npm packages into new projects, as users do, and run the files in `wrappers/node/package-tests/examples` there.
 CI runs them with npm on every platform, and with pnpm, Bun and Yarn on Linux x64.
 They need network access: the projects install packages from npm, and one test downloads PostgreSQL from GitHub.
+An install that fails on the network is tried up to three times, with pauses of 30 and 60 seconds and five minutes for all attempts together; if it does not succeed, the remaining tests are skipped.
 
 - The README's examples for npm are among these files.
   `pnpm check` fails when the two differ, so change both alike.

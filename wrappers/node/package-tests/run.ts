@@ -17,10 +17,11 @@ import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { hostTarget } from "../src/platform.ts";
 import { deletePatiently } from "../src/util.ts";
-import { type CommandResult, runCommand, runSuccessfully } from "./command.ts";
+import { type CommandResult, failure, runCommand, timeLimit } from "./command.ts";
 import tools from "./package.json" with { type: "json" };
 import { readIndex } from "./packages.ts";
 import { startRegistry } from "./registry.ts";
@@ -161,6 +162,96 @@ interface Case {
   /** The packages of ours that the package manager has to download for that, and no others. */
   readonly downloads: readonly string[];
   readonly check: (project: Project) => Promise<void>;
+}
+
+/** The pauses before the second and the third attempt of a case whose installation a network failure broke. */
+const installPauses = [30_000, 60_000];
+
+/**
+ * The least time for a further attempt. With less, it could only end at the deadline, and report that instead of the
+ * network failure. The installations themselves took 1 to 10 s on Windows.
+ */
+const shortestAttempt = 30_000;
+
+/**
+ * What npm, pnpm, Bun and Yarn print when a registry answers with a server error or cannot be reached, as tried on
+ * 2026-12-18 with npm 12, pnpm 12, Bun 1.4.5 and Yarn 4.19. A server error counts by its code, whatever text comes with
+ * it. Any other failure would only repeat.
+ */
+const networkFailure = new RegExp(
+  [
+    String.raw`\bE(?:AI_AGAIN|CONNREFUSED|CONNRESET|HOSTUNREACH|NETUNREACH|NOTFOUND|TIMEDOUT)\b`,
+    String.raw`\bsocket hang up\b`,
+    // npm
+    String.raw`\bcode E5\d\d\b|\bnetwork (?:request|timeout)\b`,
+    // pnpm
+    String.raw`\berror sending request\b|\bHTTP status server error\b`,
+    // Bun
+    String.raw`\bDNSResolveFailed\b|\bConnection(?:Refused|Reset|Closed)\b| - 5\d\d$`,
+    // Yarn
+    String.raw`\bregistry appears to be down\b|\bResponse Code: 5\d\d\b`,
+  ].join("|"),
+  "im",
+);
+
+/** A network failure broke an installation: another attempt can pass. */
+class NetworkError extends Error {
+  override readonly name = "NetworkError";
+}
+
+/** The registry failed or did not answer in time. The remaining cases would only add the same delay. */
+class RegistryError extends Error {
+  override readonly name = "RegistryError";
+}
+
+/** Installs in the time that is left until `deadline`. */
+async function install(
+  line: string,
+  directory: string,
+  environment: Record<string, string>,
+  deadline: number,
+): Promise<void> {
+  const result = await runCommand(line, directory, environment, deadline - performance.now());
+  if (result.code === 0) return;
+  if (result.timedOut) throw new RegistryError(failure(line, result));
+  if (networkFailure.test(result.output)) throw new NetworkError(failure(line, result));
+  throw new Error(failure(line, result));
+}
+
+/**
+ * Runs a case, and runs it again in a new project after a network failure broke its installation: a repeat in the same
+ * project would find the caches filled, and then its downloads would not show what it installs. All attempts together,
+ * with their pauses, get the time of one command, so that an outage cannot use up the time of a CI job.
+ */
+async function runRepeated(manager: PackageManager, example: Case): Promise<void> {
+  // Not `Date.now()`, which moves when the computer's clock is set.
+  const deadline = performance.now() + timeLimit;
+  for (let attempt = 0;; attempt++) {
+    try {
+      await runCase(manager, example, deadline);
+      return;
+    } catch (error) {
+      if (!(error instanceof NetworkError)) throw error;
+      const wait = installPauses[attempt];
+      if (wait === undefined) {
+        throw new RegistryError(`${error.message}\nNo further attempt: all ${attempt + 1} failed.`);
+      }
+      if (performance.now() + wait + shortestAttempt > deadline) {
+        throw new RegistryError(
+          `${error.message}\nNo further attempt: it would not fit into the ${
+            timeLimit / 60_000
+          } minutes for all attempts.`,
+        );
+      }
+      const reason = networkFailure.exec(error.message)?.[0] ?? "";
+      console.error(
+        `A network failure (${reason}) broke the installation. Attempt ${attempt + 2} in ${
+          wait / 1000
+        } s.`,
+      );
+      await pause(wait);
+    }
+  }
 }
 
 /** Where the case `lockfile` leaves a project for `from-lockfile`, which can run on another host. */
@@ -304,7 +395,7 @@ const cases: Readonly<Record<string, Case>> = {
   },
 };
 
-async function runCase(manager: PackageManager, example: Case): Promise<void> {
+async function runCase(manager: PackageManager, example: Case, deadline: number): Promise<void> {
   const locked = example.lockfile === "install" ? handover() : undefined;
   // The lockfile keeps the registry's address, with its port.
   const port = locked === undefined
@@ -325,12 +416,12 @@ async function runCase(manager: PackageManager, example: Case): Promise<void> {
       await writeFile(join(directory, file), content);
     }
     const options = example.omitOptional === true ? [manager.withoutOptional] : [];
-    let install = [manager.install, ...options, ...example.install].join(" ");
+    let command = [manager.install, ...options, ...example.install].join(" ");
     if (locked !== undefined) {
       for (const file of lockedFiles(manager)) await cp(join(locked, file), join(directory, file));
-      install = manager.locked?.install ?? "";
+      command = manager.locked?.install ?? "";
     }
-    await runSuccessfully(install, directory, manager.caches(join(root, "manager")));
+    await install(command, directory, manager.caches(join(root, "manager")), deadline);
     if (locked !== undefined) {
       for (const file of lockedFiles(manager)) {
         assert.equal(await readFile(join(directory, file), "utf8"),
@@ -392,7 +483,7 @@ const byDefault = possible.filter(name => cases[name]?.lockfile === undefined);
 const names = selected.length === 0 ? byDefault : selected;
 // Before any install: without the variable, the case `lockfile` would fail only after its install.
 if (names.some(name => cases[name]?.lockfile !== undefined)) handover();
-for (const name of names) {
+for (const [index, name] of names.entries()) {
   const example = cases[name];
   if (example === undefined || !possible.includes(name)) {
     throw new Error(`No case ${name} for ${managerName}, expected: ${possible.join(", ")}.`);
@@ -400,10 +491,18 @@ for (const name of names) {
   const label = `${managerName}, ${hostTarget()}, Node.js ${process.versions.node}: ${name}`;
   const start = performance.now();
   try {
-    await runCase(manager, example);
+    await runRepeated(manager, example);
     console.log(`passed  ${label} (${((performance.now() - start) / 1000).toFixed(1)} s)`);
   } catch (error) {
     console.error(`FAILED  ${label}\n${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 1;
+    if (error instanceof RegistryError) {
+      const rest = names.slice(index + 1);
+      console.error(
+        (rest.length > 0 ? `Skipped to limit the delay: ${rest.join(", ")}. ` : "")
+          + "If https://status.npmjs.org shows an outage, rerun once it is over; otherwise check the network.",
+      );
+      break;
+    }
   }
 }

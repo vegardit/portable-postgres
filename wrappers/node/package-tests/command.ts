@@ -10,12 +10,15 @@ import { once } from "node:events";
 import { delimiter, dirname } from "node:path";
 import { stopTree } from "../../../binaries/process.ts";
 
-const timeLimit = 5 * 60_000;
+/** How long a command may run, unless its caller gives it less. */
+export const timeLimit = 5 * 60_000;
 
 export interface CommandResult {
   readonly code: number | null;
   /** Standard output and standard error. */
   readonly output: string;
+  /** Whether the time limit ended it. */
+  readonly timedOut: boolean;
 }
 
 /**
@@ -27,6 +30,7 @@ export async function runCommand(
   line: string,
   directory: string,
   environment: Readonly<Record<string, string>> = {},
+  limit = timeLimit,
 ): Promise<CommandResult> {
   const child = spawn(line, {
     cwd: directory,
@@ -43,15 +47,15 @@ export async function runCommand(
       output += text;
     });
   }
-  const limit = { passed: false };
+  const expiry = { passed: false };
   // Not the option of `spawn`, which ends only the shell.
   const timer = setTimeout(() => {
-    limit.passed = true;
+    expiry.passed = true;
     stopTree(child, "SIGKILL");
     // A PostgreSQL server does not belong to the group, and must not keep the output open.
     child.stdout.destroy();
     child.stderr.destroy();
-  }, timeLimit);
+  }, limit);
   // The terminal sends Ctrl+C only to its own group. The second signal then ends this process as usual.
   const interrupt = (): void => {
     stopTree(child, "SIGKILL");
@@ -60,9 +64,13 @@ export async function runCommand(
   process.once("SIGINT", interrupt);
   try {
     const [code] = await once(child, "close") as [number | null];
-    return limit.passed
-      ? { code: null, output: `${output}\nStopped after ${timeLimit / 1000} seconds.` }
-      : { code, output };
+    return expiry.passed
+      ? {
+        code: null,
+        output: `${output}\nStopped after ${Math.round(limit / 1000)} seconds.`,
+        timedOut: true,
+      }
+      : { code, output, timedOut: false };
   } finally {
     clearTimeout(timer);
     process.removeListener("SIGINT", interrupt);
@@ -93,13 +101,18 @@ function environmentWith(given: Readonly<Record<string, string>>): Record<string
   return environment;
 }
 
+/** Says that a command line failed, with what it printed. */
+export function failure(line: string, { code, output }: CommandResult): string {
+  return `"${line}" failed (${code ?? "killed"}):\n${output.trim()}`;
+}
+
 /** Runs a command line that must succeed, and returns what it printed. */
 export async function runSuccessfully(
   line: string,
   directory: string,
   environment?: Readonly<Record<string, string>>,
 ): Promise<string> {
-  const { code, output } = await runCommand(line, directory, environment);
-  if (code !== 0) throw new Error(`"${line}" failed (${code ?? "killed"}):\n${output.trim()}`);
-  return output;
+  const result = await runCommand(line, directory, environment);
+  if (result.code !== 0) throw new Error(failure(line, result));
+  return result.output;
 }
