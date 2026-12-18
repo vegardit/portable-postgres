@@ -5,7 +5,8 @@
 #
 # Tests the Node.js wrapper on every target against the archives of the native release that
 # wrappers/node/test/native-release.json pins, and the npm packages made of both in new projects.
-# Wrapper-only changes reuse the released archives.
+# Wrapper-only changes reuse the released archives. The Release workflow's dry run calls it with `candidate`, to test
+# the npm packages of the archives that it built instead.
 # Pushes start this workflow directly. For pull requests and merge groups, the Build workflow calls it, so
 # that its required check covers these tests.
 #
@@ -33,6 +34,11 @@ on: # https://docs.github.com/en/actions/reference/workflows-and-actions/events-
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
   workflow_call:
+    inputs:
+      candidate:
+        description: Pack the calling run's native archives, which are not released yet, not the pinned release
+        type: boolean
+        default: false
   workflow_dispatch: # https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch
 
 defaults:
@@ -58,7 +64,8 @@ jobs:
     # Once for all targets, so that every test job installs the same packages.
     name: Pack npm packages
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    # A candidate's release files include the bundle of all pinned sources, which are downloaded first.
+    timeout-minutes: ${{ inputs.candidate && 30 || 10 }}
 
     steps:
       - name: Git Checkout
@@ -87,18 +94,33 @@ jobs:
       - name: "Install: Node.js dependencies"
         run: pnpm install --frozen-lockfile
 
+      - name: "Download: native archives of this run"
+        if: inputs.candidate
+        # https://github.com/actions/download-artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: portable-postgres-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/downloads
+
       - name: "Build: npm packages"
         env:
           GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ inputs.candidate }}
         run: |
-          release=wrappers/node/test/native-release.json
-          tag=$(node -p 'require("./" + process.argv[1]).tag' "$release")
           assets=$RUNNER_TEMP/assets
-          # Forks have no releases of their own.
-          gh release download "$tag" --repo vegardit/portable-postgres --dir "$assets" \
-            --pattern "*-linux-*.tar.gz" --pattern "*-macos-*.tar.gz" --pattern "*.zip"
-          # The package build checks every archive against the digests of this pinned descriptor.
-          cp "$release" "$assets/portable-postgres-${tag#native-v}.json"
+          if [[ $CANDIDATE == true ]]; then
+            # The files that the Release workflow publishes, prepared as it does, with the descriptor of these archives.
+            pnpm binaries:release "$RUNNER_TEMP/downloads" "$assets" "$GITHUB_REPOSITORY" --require-all-targets
+          else
+            release=wrappers/node/test/native-release.json
+            tag=$(node -p 'require("./" + process.argv[1]).tag' "$release")
+            # Forks have no releases of their own.
+            gh release download "$tag" --repo vegardit/portable-postgres --dir "$assets" \
+              --pattern "*-linux-*.tar.gz" --pattern "*-macos-*.tar.gz" --pattern "*.zip"
+            # The package build checks every archive against the digests of this pinned descriptor.
+            cp "$release" "$assets/portable-postgres-${tag#native-v}.json"
+          fi
           node wrappers/node/package-tests/pack.ts "$assets" "$RUNNER_TEMP/npm-packages"
 
       - name: "Share: npm packages"
@@ -267,16 +289,31 @@ jobs:
           name: npm-packages
           path: ${{ runner.temp }}/npm-packages
 
+      - name: "Download: native archive of this run"
+        # The runner checks that the packages are made of it.
+        if: inputs.candidate
+        # https://github.com/actions/download-artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: portable-postgres-${{ matrix.target }}
+          path: ${{ runner.temp }}/candidate
+
       - name: "Test: npm packages in new projects"
         env:
           PORTABLE_POSTGRES_TEST_INSTALLATION: ${{ steps.wrapper.outputs.installation }}
+          PORTABLE_POSTGRES_TEST_CANDIDATE: ${{ inputs.candidate && format('{0}/candidate', runner.temp) || '' }}
           LIBC: ${{ matrix.libc }}
           IMAGE: ${{ matrix.node.image }}
         run: |
           if [[ $LIBC == musl ]]; then
+            candidate=()
+            if [[ -n $PORTABLE_POSTGRES_TEST_CANDIDATE ]]; then
+              candidate=(--env PORTABLE_POSTGRES_TEST_CANDIDATE=/candidate
+                --mount "type=bind,source=$PORTABLE_POSTGRES_TEST_CANDIDATE,target=/candidate,readonly")
+            fi
             # With network, unlike the tests above, because the projects also install packages from npm. The account
             # has no home directory of its own.
-            docker run --rm --user nobody --env HOME=/tmp --env PORTABLE_POSTGRES_TEST_INSTALLATION \
+            docker run --rm --user nobody --env HOME=/tmp --env PORTABLE_POSTGRES_TEST_INSTALLATION "${candidate[@]}" \
               --mount "type=bind,source=$PWD,target=/workspace,readonly" \
               --mount "type=bind,source=$RUNNER_TEMP/npm-packages,target=/npm-packages,readonly" \
               --mount "type=bind,source=$RUNNER_TEMP/provisioned,target=/provisioned,readonly" \
@@ -318,6 +355,7 @@ jobs:
         if: matrix.target == 'linux-x64-glibc' && !matrix.node.latest
         env:
           PORTABLE_POSTGRES_TEST_INSTALLATION: ${{ steps.wrapper.outputs.installation }}
+          PORTABLE_POSTGRES_TEST_CANDIDATE: ${{ inputs.candidate && format('{0}/candidate', runner.temp) || '' }}
         run: |
           version() {
             node -p 'require("./wrappers/node/package-tests/package.json").dependencies[process.argv[1]]' "$1"

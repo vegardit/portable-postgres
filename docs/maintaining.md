@@ -221,7 +221,11 @@ Choose the branch and the `dry-run` setting when you start the run.
 
 - **Dry run (default).** Leave `dry-run` enabled to build all six targets, run their native tests,
   validate their license and host reviews, and compare the targets.
-  A pending review fails the run. A successful dry run stops before release asset preparation.
+  A pending review fails the run.
+  A dry run then prepares the release assets as the publish job does, makes the npm packages from them,
+  and tests these in new projects on every target, as the [Wrapper workflow](../.github/workflows/wrapper.yml) does.
+  Only the test that downloads from the release is left out, because the release does not exist yet.
+  It creates no tag and publishes nothing.
 - **Publish.** Select `main` and turn off `dry-run`.
   Only the Release workflow publishes native releases, and only from `main`.
 
@@ -251,13 +255,16 @@ or `python3` on Linux and macOS. Use the version in [.python-version](../.python
   It checks every archive against the descriptor and writes the binaries package and the six platform packages, ready for `npm pack`.
   It publishes nothing.
 
-To exercise the Linux x64 build job and its release validation locally, use [act](https://github.com/nektos/act).
+To exercise the Linux x64 build job and its release validation locally, use [act](https://github.com/nektos/act)
+with the Build workflow, which the Release workflow runs first.
 
 ```sh
-act workflow_dispatch -W .github/workflows/release.yml --input dry-run=true --matrix output:linux-x64
+act workflow_dispatch -W .github/workflows/build.yml --matrix output:linux-x64
 ```
 
-act's artifact server cannot accept this workflow's upload action, so the local run stops short of handing archives to the publish job.
+act refuses the Release workflow itself, whose publish job uses `queue` in its `concurrency` (act 0.2.89).
+Its artifact server also cannot accept the Build workflow's upload action,
+so a dry run's release assets and npm package tests run only on GitHub.
 [Release tests](../tests/release.test.ts) cover the asset checks, checksums, descriptor and release notes.
 
 ### How publication works

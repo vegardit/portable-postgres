@@ -367,6 +367,11 @@ An install that fails on the network is tried up to three times, with pauses of 
 - The tests `lockfile` and `from-lockfile` run with npm and pnpm, and only when named.
   The variable `PORTABLE_POSTGRES_TEST_LOCKFILES` names a directory: the first leaves a lockfile there, the second installs from it.
   CI runs them on x64 and arm64: the first on the glibc runner of a musl job, the second in its musl container.
+- With the variable `PORTABLE_POSTGRES_TEST_CANDIDATE`, the packages must be made of archives that are not released yet,
+  such as those of a pull request's build.
+  It names a directory with this host's archive of that build; the runner refuses packages that name another one,
+  and leaves out the test `download`, whose release does not exist yet.
+  The Release workflow's dry run sets it.
 - The test `supplied-installation` needs the variable `PORTABLE_POSTGRES_TEST_INSTALLATION`.
   [Wrapper tests with a release archive](#wrapper-tests-with-a-release-archive) describes how to get its value.
 

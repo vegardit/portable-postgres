@@ -16,14 +16,16 @@ import assert from "node:assert/strict";
 import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileSha256 } from "../../../binaries/hash.ts";
+import { openInstallation } from "../src/installation.ts";
 import { hostTarget } from "../src/platform.ts";
 import { deletePatiently } from "../src/util.ts";
 import { type CommandResult, failure, runCommand, timeLimit } from "./command.ts";
 import tools from "./package.json" with { type: "json" };
-import { readIndex } from "./packages.ts";
+import { readIndex, readTarball } from "./packages.ts";
 import { startRegistry } from "./registry.ts";
 
 const [packages, managerName = "", ...selected] = process.argv.slice(2);
@@ -34,10 +36,14 @@ const wrapper = "@vegardit/portable-postgres";
 const binaries = wrapper + "-binaries";
 const helper = wrapper + "-helper";
 const platform = `${wrapper}-${hostTarget()}`;
+/** How the result of `select version()` begins for a PostgreSQL release such as `18.7`. */
+const banner = (release: string): string => `PostgreSQL ${release} `;
+const packedBinaries = (await readIndex(packages)).find(({ manifest }) =>
+  manifest.name === binaries
+);
 // `18.7.1` is the package of PostgreSQL 18.7.
-const binariesVersion = (await readIndex(packages))
-  .find(({ manifest }) => manifest.name === binaries)?.manifest.version ?? "";
-const postgres = `PostgreSQL ${binariesVersion.split(".").slice(0, 2).join(".")} `;
+const binariesVersion = packedBinaries?.manifest.version ?? "";
+const postgres = banner(binariesVersion.split(".").slice(0, 2).join("."));
 
 /**
  * A package of the workspace in the version that it has installed. Not in this directory's package.json: Dependabot
@@ -159,6 +165,8 @@ interface Case {
   readonly needsNodeModules?: true;
   /** Whether the case makes a lockfile for another case, or installs from it instead of by name. */
   readonly lockfile?: "make" | "install";
+  /** Whether it downloads from the release that the binaries package names. */
+  readonly fromRelease?: true;
   /** The packages of ours that the package manager has to download for that, and no others. */
   readonly downloads: readonly string[];
   readonly check: (project: Project) => Promise<void>;
@@ -263,6 +271,35 @@ function handover(): string {
   return join(resolve(directory), `portable-postgres-${managerName}`);
 }
 
+/**
+ * Refuses packages that are not made of the archives in `directory`, a build that is not released yet: the packages of
+ * an earlier release would pass the cases as well. That directory needs this host's archive only, and the binaries
+ * package names it by version and digest.
+ */
+async function requireCandidate(directory: string): Promise<void> {
+  assert.ok(packedBinaries, `There is no ${binaries} among the packages.`);
+  const files = await readTarball(await readFile(join(packages ?? "", packedBinaries.file)));
+  const descriptor = JSON.parse(
+    Buffer.from(files.get("descriptor.json") ?? []).toString("utf8"),
+  ) as { readonly archives: Readonly<Record<string, { url: string; sha256: string }>> };
+  const archive = descriptor.archives[hostTarget()];
+  assert.ok(archive, `${binaries} names no archive for ${hostTarget()}.`);
+  const name = basename(new URL(archive.url).pathname);
+  const digest = await fileSha256(join(directory, name)).catch((error: unknown) => {
+    throw new Error(
+      `${binaries} ${binariesVersion} names ${name}, which is not in ${directory}: the packages are not `
+        + "made of this build's archives.",
+      { cause: error },
+    );
+  });
+  assert.equal(
+    digest,
+    archive.sha256,
+    `${name} in ${directory} is not the archive that ${binaries} names: the packages are not made of this build's `
+      + "archives.",
+  );
+}
+
 /** The files that make up a project with a lockfile. */
 function lockedFiles(manager: PackageManager): string[] {
   return ["package.json", ...manager.locked?.files ?? []];
@@ -354,6 +391,7 @@ const cases: Readonly<Record<string, Case>> = {
   "download": {
     install: [wrapper, binaries, pg],
     omitOptional: true,
+    fromRelease: true,
     downloads: [wrapper, binaries],
     check: async ({ manager, run }) => {
       expectOutput(await run(`${manager.node} download.ts`), postgres);
@@ -385,11 +423,14 @@ const cases: Readonly<Record<string, Case>> = {
     check: async ({ manager, run }) => {
       const installation = process.env["PORTABLE_POSTGRES_TEST_INSTALLATION"];
       assert.ok(installation, "Set PORTABLE_POSTGRES_TEST_INSTALLATION, see CONTRIBUTING.md.");
+      // The installation's own version, not that of the packages: in the Release workflow's dry run, the packages are of a
+      // build that is not released yet, and the installation is of the pinned release.
+      const { postgresqlVersion } = await openInstallation(resolve(installation));
       expectOutput(
         await run(`${manager.node} supplied-installation.ts`, {
           INSTALLATION: resolve(installation),
         }),
-        postgres,
+        banner(postgresqlVersion),
       );
     },
   },
@@ -473,8 +514,13 @@ const manager = managers[managerName];
 if (manager === undefined) {
   throw new Error(`Expected a package manager: ${Object.keys(managers).join(", ")}.`);
 }
+// The native archives of a build that is not released yet, as in the Release workflow's dry run. The Wrapper workflow
+// passes an empty value for none.
+const candidate = process.env["PORTABLE_POSTGRES_TEST_CANDIDATE"] || undefined;
 const possible = Object.keys(cases).filter(name =>
   (manager.withoutOptional !== undefined || cases[name]?.omitOptional !== true)
+  // Its release does not exist yet.
+  && (candidate === undefined || cases[name]?.fromRelease !== true)
   && (manager.nodeModules || cases[name]?.needsNodeModules !== true)
   && (manager.locked !== undefined || cases[name]?.lockfile === undefined)
 );
@@ -483,6 +529,7 @@ const byDefault = possible.filter(name => cases[name]?.lockfile === undefined);
 const names = selected.length === 0 ? byDefault : selected;
 // Before any install: without the variable, the case `lockfile` would fail only after its install.
 if (names.some(name => cases[name]?.lockfile !== undefined)) handover();
+if (candidate !== undefined) await requireCandidate(resolve(candidate));
 for (const [index, name] of names.entries()) {
   const example = cases[name];
   if (example === undefined || !possible.includes(name)) {

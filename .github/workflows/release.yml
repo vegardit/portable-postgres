@@ -37,6 +37,18 @@ jobs:
     uses: ./.github/workflows/build.yml
 
   ###########################################################
+  npm-packages:
+    ###########################################################
+    # Packs the npm packages of these archives and installs them in new projects on every target, as the Wrapper
+    # workflow does with a published release. Only in a dry run, because a release publishes no npm packages yet.
+    name: npm packages
+    needs: build
+    if: inputs.dry-run
+    uses: ./.github/workflows/wrapper.yml
+    with:
+      candidate: true
+
+  ###########################################################
   release:
     ###########################################################
     name: Publish release
