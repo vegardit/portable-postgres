@@ -25,8 +25,11 @@ export interface Registry extends AsyncDisposable {
 // Package managers can refuse a version that was published only recently.
 const published = "2026-01-01T00:00:00.000Z";
 
-/** Serves the packages of a directory. A tarball may be missing, as long as no package manager asks for it. */
-export async function startRegistry(directory: string): Promise<Registry> {
+/**
+ * Serves the packages of a directory, on `port` or a free one.
+ * A tarball may be missing, as long as no package manager asks for it.
+ */
+export async function startRegistry(directory: string, port = 0): Promise<Registry> {
   const packages = await readIndex(directory);
   const requested = new Set<string>();
   const server = createServer((request, response) => {
@@ -52,7 +55,7 @@ export async function startRegistry(directory: string): Promise<Registry> {
     requested.add(packed.manifest.name);
     void sendFile(join(directory, packed.file), response);
   });
-  server.listen(0, "127.0.0.1");
+  server.listen(port, "127.0.0.1");
   await once(server, "listening");
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`,

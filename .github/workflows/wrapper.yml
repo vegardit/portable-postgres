@@ -285,6 +285,33 @@ jobs:
           fi
           node wrappers/node/package-tests/run.ts "$RUNNER_TEMP/npm-packages" npm
 
+      - name: "Test: npm packages from a lockfile of glibc under musl"
+        # One lockfile for a team's glibc machines and CI in a musl container: the runner makes it, the container
+        # installs from it unchanged. With the fixed Node.js version, as below: this tests the package managers.
+        if: matrix.libc == 'musl' && !matrix.node.latest
+        env:
+          IMAGE: ${{ matrix.node.image }}
+        run: |
+          export PORTABLE_POSTGRES_TEST_LOCKFILES=$RUNNER_TEMP/lockfiles
+          for manager in npm pnpm; do
+            node wrappers/node/package-tests/run.ts "$RUNNER_TEMP/npm-packages" "$manager" lockfile
+          done
+          # The container has no pnpm. The runner's version is the root's packageManager.
+          docker run --rm --user nobody --env HOME=/tmp \
+            --env PNPM="$(node -p 'require("./package.json").packageManager')" \
+            --env PORTABLE_POSTGRES_TEST_LOCKFILES=/lockfiles \
+            --mount "type=bind,source=$PWD,target=/workspace,readonly" \
+            --mount "type=bind,source=$RUNNER_TEMP/npm-packages,target=/npm-packages,readonly" \
+            --mount "type=bind,source=$PORTABLE_POSTGRES_TEST_LOCKFILES,target=/lockfiles,readonly" \
+            "$IMAGE" sh -ec '
+              npm install --global --prefix /tmp/tools --silent --no-audit --no-fund "$PNPM"
+              export PATH=/tmp/tools/bin:$PATH
+              failed=0
+              for manager in npm pnpm; do
+                node /workspace/wrappers/node/package-tests/run.ts /npm-packages "$manager" from-lockfile || failed=1
+              done
+              exit "$failed"'
+
       - name: "Test: npm packages with pnpm, Bun and Yarn"
         # On one target, because they differ in how they lay out the packages, not in what runs on a platform. With the
         # fixed Node.js version: Yarn uses an experimental interface of Node.js, which a new release can break.

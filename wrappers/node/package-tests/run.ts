@@ -13,7 +13,7 @@
  * Usage: node run.ts <directory of pack.ts> <npm|pnpm|bun|yarn> [case]...
  */
 import assert from "node:assert/strict";
-import { cp, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -77,6 +77,8 @@ interface PackageManager {
   readonly node: string;
   /** What starts the command of an installed package. */
   readonly command: (name: string) => string;
+  /** The install from a lockfile, which has to leave it as it is, and the files of the lockfile. */
+  readonly locked?: { readonly install: string; readonly files: readonly string[] };
 }
 
 /** What the package managers have in common that make a `node_modules` directory. */
@@ -94,6 +96,7 @@ const managers: Readonly<Record<string, PackageManager>> = {
     install: "npm install --save-dev --no-audit --no-fund",
     withoutOptional: "--omit=optional",
     caches: directory => ({ npm_config_cache: directory }),
+    locked: { install: "npm ci --no-audit --no-fund", files: ["package-lock.json"] },
   },
   pnpm: {
     ...withNodeModules,
@@ -103,6 +106,7 @@ const managers: Readonly<Record<string, PackageManager>> = {
       pnpm_config_store_dir: join(directory, "store"),
       pnpm_config_cache_dir: join(directory, "cache"),
     }),
+    locked: { install: "pnpm install --frozen-lockfile", files: ["pnpm-lock.yaml"] },
   },
   bun: {
     ...withNodeModules,
@@ -136,6 +140,8 @@ const managers: Readonly<Record<string, PackageManager>> = {
 interface Project {
   readonly directory: string;
   readonly manager: PackageManager;
+  /** The address of the local registry. */
+  readonly registry: string;
   /** Runs a command line, in the project unless another directory is given. */
   readonly run: (
     line: string,
@@ -150,14 +156,35 @@ interface Case {
   readonly omitOptional?: true;
   /** For a tool that finds packages only in `node_modules`. */
   readonly needsNodeModules?: true;
+  /** Whether the case makes a lockfile for another case, or installs from it instead of by name. */
+  readonly lockfile?: "make" | "install";
   /** The packages of ours that the package manager has to download for that, and no others. */
   readonly downloads: readonly string[];
   readonly check: (project: Project) => Promise<void>;
 }
 
+/** Where the case `lockfile` leaves a project for `from-lockfile`, which can run on another host. */
+function handover(): string {
+  const directory = process.env["PORTABLE_POSTGRES_TEST_LOCKFILES"];
+  assert.ok(directory, "Set PORTABLE_POSTGRES_TEST_LOCKFILES to a directory, see CONTRIBUTING.md.");
+  // A name of its own, because the case `lockfile` deletes the folder: npm and pnpm keep folders under their own
+  // names, such as %APPDATA%\npm, where the variable might point.
+  return join(resolve(directory), `portable-postgres-${managerName}`);
+}
+
+/** The files that make up a project with a lockfile. */
+function lockedFiles(manager: PackageManager): string[] {
+  return ["package.json", ...manager.locked?.files ?? []];
+}
+
 function expectOutput({ code, output }: CommandResult, text: string | RegExp): void {
   assert.equal(code, 0, output);
   assert.match(output, typeof text === "string" ? new RegExp(RegExp.escape(text)) : text);
+}
+
+/** Runs the README's first example, which starts a server and stops it. */
+async function quickStart({ manager, run }: Project): Promise<void> {
+  expectOutput(await run(`${manager.node} quick-start.ts`), postgres);
 }
 
 /** Checks all examples with `compiler` and the settings of `tsconfig.json`. */
@@ -178,9 +205,7 @@ const cases: Readonly<Record<string, Case>> = {
   "quick-start": {
     install: [wrapper, binaries, pg],
     downloads: [wrapper, binaries, platform],
-    check: async ({ manager, run }) => {
-      expectOutput(await run(`${manager.node} quick-start.ts`), postgres);
-    },
+    check: quickStart,
   },
   "vitest": {
     install: [wrapper, binaries, pg, vitest, vite],
@@ -243,6 +268,26 @@ const cases: Readonly<Record<string, Case>> = {
       expectOutput(await run(`${manager.node} download.ts`), postgres);
     },
   },
+  // One lockfile for hosts of both C libraries, such as a team's glibc machines and CI in a musl container: it has to
+  // name the platform packages of both. The first case makes it, the second installs from it, maybe on another host.
+  "lockfile": {
+    install: [wrapper, binaries, pg],
+    downloads: [wrapper, binaries, platform],
+    lockfile: "make",
+    check: async ({ directory, manager, registry }) => {
+      const target = handover();
+      await rm(target, { recursive: true, force: true });
+      await mkdir(target, { recursive: true });
+      for (const file of lockedFiles(manager)) await cp(join(directory, file), join(target, file));
+      await writeFile(join(target, "registry.txt"), registry);
+    },
+  },
+  "from-lockfile": {
+    install: [],
+    downloads: [wrapper, binaries, platform],
+    lockfile: "install",
+    check: quickStart,
+  },
   "supplied-installation": {
     install: [wrapper, pg],
     downloads: [wrapper],
@@ -260,7 +305,12 @@ const cases: Readonly<Record<string, Case>> = {
 };
 
 async function runCase(manager: PackageManager, example: Case): Promise<void> {
-  await using registry = await startRegistry(resolve(packages ?? ""));
+  const locked = example.lockfile === "install" ? handover() : undefined;
+  // The lockfile keeps the registry's address, with its port.
+  const port = locked === undefined
+    ? 0
+    : Number(new URL(await readFile(join(locked, "registry.txt"), "utf8")).port);
+  await using registry = await startRegistry(resolve(packages ?? ""), port);
   const root = await realpath(await mkdtemp(join(tmpdir(), "pp-")));
   const temporary = join(root, "temporary");
   await mkdir(temporary);
@@ -275,11 +325,19 @@ async function runCase(manager: PackageManager, example: Case): Promise<void> {
       await writeFile(join(directory, file), content);
     }
     const options = example.omitOptional === true ? [manager.withoutOptional] : [];
-    await runSuccessfully(
-      [manager.install, ...options, ...example.install].join(" "),
-      directory,
-      manager.caches(join(root, "manager")),
-    );
+    let install = [manager.install, ...options, ...example.install].join(" ");
+    if (locked !== undefined) {
+      for (const file of lockedFiles(manager)) await cp(join(locked, file), join(directory, file));
+      install = manager.locked?.install ?? "";
+    }
+    await runSuccessfully(install, directory, manager.caches(join(root, "manager")));
+    if (locked !== undefined) {
+      for (const file of lockedFiles(manager)) {
+        assert.equal(await readFile(join(directory, file), "utf8"),
+          await readFile(join(locked, file), "utf8"),
+          `The install from the lockfile changed ${file}.`);
+      }
+    }
     assert.deepEqual(
       registry.requested(),
       [...example.downloads].sort(),
@@ -294,6 +352,7 @@ async function runCase(manager: PackageManager, example: Case): Promise<void> {
     await example.check({
       directory,
       manager,
+      registry: registry.url,
       run: (line, environment, where = directory) =>
         runCommand(line, where, { ...own, ...environment }),
     });
@@ -326,8 +385,14 @@ if (manager === undefined) {
 const possible = Object.keys(cases).filter(name =>
   (manager.withoutOptional !== undefined || cases[name]?.omitOptional !== true)
   && (manager.nodeModules || cases[name]?.needsNodeModules !== true)
+  && (manager.locked !== undefined || cases[name]?.lockfile === undefined)
 );
-for (const name of selected.length === 0 ? possible : selected) {
+// The cases with a lockfile run only when named: the second needs the first, maybe on another host.
+const byDefault = possible.filter(name => cases[name]?.lockfile === undefined);
+const names = selected.length === 0 ? byDefault : selected;
+// Before any install: without the variable, the case `lockfile` would fail only after its install.
+if (names.some(name => cases[name]?.lockfile !== undefined)) handover();
+for (const name of names) {
   const example = cases[name];
   if (example === undefined || !possible.includes(name)) {
     throw new Error(`No case ${name} for ${managerName}, expected: ${possible.join(", ")}.`);

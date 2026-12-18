@@ -363,6 +363,9 @@ They need network access: the projects install packages from npm, and one test d
   `pnpm check` fails when the two differ, so change both alike.
 - The tests `types` and `types-typescript-5` check all TypeScript examples with a strict `tsconfig.json`,
   including the type declarations of the packages.
+- The tests `lockfile` and `from-lockfile` run with npm and pnpm, and only when named.
+  The variable `PORTABLE_POSTGRES_TEST_LOCKFILES` names a directory: the first leaves a lockfile there, the second installs from it.
+  CI runs them on x64 and arm64: the first on the glibc runner of a musl job, the second in its musl container.
 - The test `supplied-installation` needs the variable `PORTABLE_POSTGRES_TEST_INSTALLATION`.
   [Wrapper tests with a release archive](#wrapper-tests-with-a-release-archive) describes how to get its value.
 
