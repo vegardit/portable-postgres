@@ -191,7 +191,7 @@ catalogs:
       version: 0.31.1
     '@dprint/typescript':
       specifier: ^0.104.1
-      version: 0.104.1
+      version: 0.104.2
     '@tsconfig/strictest':
       specifier: ^2.0.9
       version: 2.0.9
@@ -241,7 +241,7 @@ importers:
         version: 0.31.1
       '@dprint/typescript':
         specifier: 'catalog:'
-        version: 0.104.1
+        version: 0.104.2
       '@tsconfig/strictest':
         specifier: 'catalog:'
         version: 2.0.9
@@ -392,8 +392,8 @@ packages:
   '@dprint/markdown@0.31.1':
     resolution: {integrity: sha512-jaQTbt27O6OOnlf3q7aHF8syfmyzFwdwFB0Etch/WK7JlUn9lWGyxKwUgsJa0xiYeDF3qtGOjgB1du+m0PLGuA==}
 
-  '@dprint/typescript@0.104.1':
-    resolution: {integrity: sha512-pDdlFopDB1pyBzttTXDMus1uDP07LHASOJDHnO635pLrZl8uCstejW9iAMqulVARKonyGmc6X2Hjb4ONufMDWQ==}
+  '@dprint/typescript@0.104.2':
+    resolution: {integrity: sha512-ooKrXF45WvXANLV9tjPoHvSTlARz1ZVfqAbuAEcq/El1Kmq3/zvux4HIRoWFFrKzBQ78jq9zZSAOLqQm2VBUEA==}
 
   '@dprint/win32-arm64@0.66.3':
     resolution: {integrity: sha512-56bSheV+aOBkKBxCW4bxHcIq+njIEkCaDdVSIL2SeY1dFyItOHGLZ8RKB6Wo2X0q8zgpQv0ekIkjaEFdsf1fbg==}
@@ -1195,7 +1195,7 @@ snapshots:
 
   '@dprint/markdown@0.31.1': {}
 
-  '@dprint/typescript@0.104.1': {}
+  '@dprint/typescript@0.104.2': {}
 
   '@dprint/win32-arm64@0.66.3':
     optional: true
