@@ -457,6 +457,14 @@ jobs:
         if: ${{ !env.ACT }}
         run: pnpm binaries:compare --require-all-targets "$RUNNER_TEMP/manifests"
 
+      - name: "Check: compatible with the previous release"
+        # Here and not only in the Release workflow, which runs this job too, so that a pull request already shows it.
+        if: ${{ !env.ACT }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Forks have no releases of their own.
+        run: node binaries/compatibility.ts vegardit/portable-postgres "$RUNNER_TEMP"/manifests/manifest-*/native-artifact.json
+
       - name: "Install: Python for source comparison"
         if: env.SOURCE_UPDATE == 'true' && !env.ACT
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

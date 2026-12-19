@@ -238,8 +238,9 @@ To publish a correction, use the [next packaging revision](../CONTRIBUTING.md#ar
 
 The README describes the npm packages and the Node.js wrapper as they will be published.
 Until the wrapper's first release, its package is private and the README's `startPostgres` examples do not run.
-The README promises that a minor version or packaging revision never raises a host requirement.
-No check enforces this release rule yet.
+The README promises that a minor version or packaging revision never removes an extension or raises a host requirement.
+The Build workflow's job **Compare targets** checks this against the previous release, for pull requests and releases.
+When it fails, undo the change that causes it or keep it for the next major version of PostgreSQL.
 
 ### Local release checks
 
@@ -270,14 +271,18 @@ so a dry run's release assets and npm package tests run only on GitHub.
 ### How publication works
 
 1. **Build and test.** Release calls the same Build workflow used on pull requests.
-   Publishing requires every archive to pass release validation and the cross-target comparison to succeed.
+   Publishing requires every archive to pass release validation, the same contents on every target,
+   and compatibility with the previous release of the same PostgreSQL major version.
 2. **Prepare release assets.** The publish job downloads the archives from its own run.
    It reads their manifests without unpacking the full archives again.
    It checks that all six targets are present, match the checkout's release version and source pins,
    and carry verified reviews. It then compares their contents.
    It writes the per-target manifests, `SHA256SUMS`, a descriptor with each archive's URL and SHA-256, and the release notes.
    It also packs the source bundle.
-3. **Attest and publish.** The job checks that the tag is unused and attests the provenance of the archives.
+3. **Attest and publish.** The job checks that the tag is unused and repeats the comparison with the previous release,
+   because another release can have been published since the build.
+   If a newer release of the same PostgreSQL major version exists by then, it publishes nothing: start Release again from `main`.
+   Then it attests the provenance of the archives.
    It uploads the assets to a draft GitHub release, then publishes the draft once all assets are in place.
 
 ### What's in the source bundle

@@ -124,6 +124,13 @@ jobs:
             exit 1
           fi
 
+      - name: "Check: compatible with the previous release"
+        # The Build job compared with the newest release of that time. Another one can have been published since, while
+        # this job waited in its queue or before somebody started it again, also one that is newer than this release.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node binaries/compatibility.ts --publish "$GITHUB_REPOSITORY" release-assets/*.native-artifact.json
+
       - name: "Attest: build provenance"
         # https://github.com/actions/attest-build-provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

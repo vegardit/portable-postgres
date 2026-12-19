@@ -148,7 +148,8 @@ Within one PostgreSQL major version, a new minor version or packaging revision n
 
 Such a change waits for the next major version of PostgreSQL.
 On npm, every release within the major version is only a patch or minor version, which update tools treat as compatible.
-No check enforces this rule yet.
+The Build workflow compares every native build with the previous release of the same major version and fails when it
+breaks this rule.
 
 The macOS target requires macOS 15 or newer on Apple silicon.
 The macOS build driver reads the Xcode version and path, deployment target,
