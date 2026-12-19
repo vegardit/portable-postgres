@@ -27,6 +27,7 @@ assert.deepEqual(
   [...files.keys()].sort(),
   [
     "LICENSE.txt",
+    "README.md",
     "package.json",
     ...sources.map(name => name.replace(/\.ts$/, "")).flatMap(
       name => [`dist/${name}.js`, `dist/${name}.d.ts`],

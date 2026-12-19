@@ -139,6 +139,17 @@ On Linux the glibc entry's `requirement` must be the measured one, for example `
 so a published minimum always describes the archive's own binaries.
 A supported CPU baseline must also come from evidence, rather than just the compiler host's capabilities.
 
+Within one PostgreSQL major version, a new minor version or packaging revision never
+
+- removes an extension,
+- raises a host minimum: the glibc symbol version, the macOS version or the tested musl baseline, for which the musl
+  builds stay on Alpine 3.24 for PostgreSQL 18, or
+- adds a Windows system DLL to `hostRequirements`.
+
+Such a change waits for the next major version of PostgreSQL.
+On npm, every release within the major version is only a patch or minor version, which update tools treat as compatible.
+No check enforces this rule yet.
+
 The macOS target requires macOS 15 or newer on Apple silicon.
 The macOS build driver reads the Xcode version and path, deployment target,
 and Bison and Flex paths from [base.json](../binaries/macos/base.json).

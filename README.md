@@ -246,10 +246,16 @@ await client.end();
 // The server stops and its directory is deleted when the scope ends.
 ```
 
+Save it as `example.mjs` and run `node example.mjs`.
+The ending `.mjs` matters, because a new npm project does not use ES modules by default.
+
 The wrapper takes the archive for your platform from the binaries package, extracts it into a cache, and starts a disposable server.
 To extract the archive yourself, `archivePath(target)` of the binaries package returns its path in `node_modules`.
 Keep the extracted installation where only you or root can write:
 the wrapper runs its programs with your account's rights and does not check who may change them.
+
+The [wrapper's README](wrappers/node/README.md) describes its options, how to stop a server, the cache, its errors,
+and how to keep tests apart.
 
 #### <a name="usage-npm-vitest"></a>One server for all Vitest tests
 

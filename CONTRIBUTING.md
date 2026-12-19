@@ -53,7 +53,7 @@ Our [pull request template](.github/PULL_REQUEST_TEMPLATE.md) includes the contr
 
 The private root package contains the TypeScript tooling we use to build native archives.
 Node.js runs the `.ts` entry points directly with built-in type stripping.
-The Node.js wrapper in [wrappers/node](wrappers/node) is a member of the same pnpm workspace, so one install covers both.
+The Node.js wrapper in [wrappers/node](wrappers/node/README.md) is a member of the same pnpm workspace, so one install covers both.
 Its code must run on Node.js 26.13, the oldest version it supports, and its tests use `node:test` instead of Vitest.
 You can run the native build commands after installing dependencies.
 People who download an archive can extract it and run PostgreSQL without Node.js.
@@ -360,8 +360,8 @@ CI runs them with npm on every platform, and with pnpm, Bun and Yarn on Linux x6
 They need network access: the projects install packages from npm, and one test downloads PostgreSQL from GitHub.
 An install that fails on the network is tried up to three times, with pauses of 30 and 60 seconds and five minutes for all attempts together; if it does not succeed, the remaining tests are skipped.
 
-- The README's examples for npm are among these files.
-  `pnpm check` fails when the two differ, so change both alike.
+- The examples for npm in the README and in the [wrapper's README](wrappers/node/README.md) are among these files.
+  `pnpm check` fails when they differ, so change them alike.
 - The tests `types` and `types-typescript-5` check all TypeScript examples with a strict `tsconfig.json`,
   including the type declarations of the packages.
 - The tests `lockfile` and `from-lockfile` run with npm and pnpm, and only when named.
