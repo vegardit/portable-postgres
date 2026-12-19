@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-ArtifactOfProjectHomePage: https://github.com/vegardit/portable-postgres
 #
-# Builds native PostgreSQL archives and tests each archive after extraction.
+# Builds native PostgreSQL archives and tests each archive after extraction. For main, the Release workflow calls it.
 #
 # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
 name: Build
@@ -11,6 +11,7 @@ name: Build
 on: # https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows
   push:
     branches-ignore:
+      - main # through the Release workflow, which calls this one
       # Bot branches build through their pull requests.
       - "dependabot/**"
       - "dependencies/**" # Update Sources workflow
@@ -23,6 +24,7 @@ on: # https://docs.github.com/en/actions/reference/workflows-and-actions/events-
     paths:
       - "**"
       - "!**/*.md"
+      - "!.ci/**"
       - "!.github/workflows/stale.yml"
       - "!wrappers/**"
       - "!.github/workflows/wrapper.yml"
@@ -32,6 +34,15 @@ on: # https://docs.github.com/en/actions/reference/workflows-and-actions/events-
   merge_group:
   workflow_dispatch: # https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch
   workflow_call:
+    inputs:
+      before:
+        description: The commit before the push to main. Only what has changed since is checked, as in a pull request
+        type: string
+        default: ""
+      native:
+        description: Build "all" archives or "none", instead of selecting by what has changed
+        type: string
+        default: ""
 
 defaults:
   run:
@@ -49,15 +60,20 @@ jobs:
       wrapper: ${{ steps.scope.outputs.wrapper }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || inputs.before != ''
         with:
           fetch-depth: 2
           persist-credentials: false
 
       - id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ inputs.before }}
+          NATIVE: ${{ inputs.native }}
         run: |
           native=true
           wrapper=false
+          base=
           if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
             # The checkout is GitHub's test merge, and its first parent is the base it was merged onto.
             # The event's base SHA can be older than that parent and is then missing from this clone.
@@ -65,9 +81,19 @@ jobs:
               echo "The checkout is not the pull request's test merge commit." >&2
               exit 1
             fi
-            # Compare the tested merge with its base, including both paths of a rename.
-            if git diff --quiet --no-renames --ignore-submodules=none HEAD^1 HEAD -- . \
-              ':(exclude,glob)**/*.md' ':(exclude,glob).github/workflows/stale.yml' \
+            base='HEAD^1'
+          elif [[ -n $BEFORE ]]; then
+            gh auth setup-git
+            git fetch --quiet --no-tags --depth=1 origin "$BEFORE"
+            base=$BEFORE
+          elif [[ $GITHUB_EVENT_NAME == merge_group ]]; then
+            # Changes that passed one by one can still conflict once combined.
+            wrapper=true
+          fi
+          if [[ -n $base ]]; then
+            # Compare the tested commit with its base, including both paths of a rename.
+            if git diff --quiet --no-renames --ignore-submodules=none "$base" HEAD -- . \
+              ':(exclude,glob)**/*.md' ':(exclude,glob).ci/**' ':(exclude,glob).github/workflows/stale.yml' \
               ':(exclude,glob)wrappers/**' ':(exclude,glob).github/workflows/wrapper.yml' \
               ':(exclude,glob)binaries/fetch-release.ts' ':(exclude,glob)tests/fetch-release.test.ts'; then
               native=false
@@ -75,8 +101,8 @@ jobs:
               status=$?
               [[ $status == 1 ]] || exit "$status"
             fi
-            # The paths that start the Wrapper workflow on a push.
-            if git diff --quiet --no-renames --ignore-submodules=none HEAD^1 HEAD -- \
+            # The paths that start the Wrapper workflow on a push to another branch.
+            if git diff --quiet --no-renames --ignore-submodules=none "$base" HEAD -- \
               ':(glob)wrappers/**' ':(glob).github/workflows/wrapper.yml' \
               ':(glob)binaries/fetch-release.ts' ':(glob)tests/fetch-release.test.ts' \
               ':(glob)binaries/npm/**' ':(glob)package.json' ':(glob)pnpm-lock.yaml' ':(glob)pnpm-workspace.yaml'; then
@@ -86,10 +112,11 @@ jobs:
               [[ $status == 1 ]] || exit "$status"
               wrapper=true
             fi
-          elif [[ $GITHUB_EVENT_NAME == merge_group ]]; then
-            # Changes that passed one by one can still conflict once combined.
-            wrapper=true
           fi
+          case $NATIVE in
+            all) native=true ;;
+            none) native=false ;;
+          esac
           echo "native=$native" >> "$GITHUB_OUTPUT"
           echo "wrapper=$wrapper" >> "$GITHUB_OUTPUT"
 

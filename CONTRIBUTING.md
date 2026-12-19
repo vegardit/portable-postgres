@@ -211,12 +211,9 @@ for example `portable-postgres-18.7-r1-linux-x64-glibc.tar.gz`.
 Windows archives use `.zip`.
 
 The packaging revision in `binaries/sources/revision.json` counts releases of one PostgreSQL version.
-
-| When                                                                       | Revision                                                                                             |
-| -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| The PostgreSQL pin changes                                                 | Reset to 1.                                                                                          |
-| The current revision is unreleased                                         | Keep the current revision.                                                                           |
-| The current revision was released and PostgreSQL stays at the same version | Increment on the first archive change, such as an extension pin, build recipe or review file change. |
+You do not have to change it: after a release, the Release workflow raises it by 1, and a new PostgreSQL version from the
+[source updater](docs/maintaining.md#operating-the-source-updater) sets it back to 1.
+If you change the PostgreSQL version yourself, set it back to 1 in the same change.
 
 ### CI checks and downloads
 
@@ -371,7 +368,7 @@ An install that fails on the network is tried up to three times, with pauses of 
   such as those of a pull request's build.
   It names a directory with this host's archive of that build; the runner refuses packages that name another one,
   and leaves out the test `download`, whose release does not exist yet.
-  The Release workflow's dry run sets it.
+  The Release workflow sets it.
 - The test `supplied-installation` needs the variable `PORTABLE_POSTGRES_TEST_INSTALLATION`.
   [Wrapper tests with a release archive](#wrapper-tests-with-a-release-archive) describes how to get its value.
 

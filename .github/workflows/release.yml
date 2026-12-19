@@ -3,14 +3,19 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-ArtifactOfProjectHomePage: https://github.com/vegardit/portable-postgres
 #
-# Builds, checks, and publishes one native release; a published release is never changed afterwards.
+# Checks every push to main. Builds, tests and publishes the native release with its npm packages, and the Node.js wrapper.
+# A published release is never changed afterwards.
 #
 # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
 name: Release
-# Shows in the run history whether a run only checked or published.
-run-name: Release from ${{ github.ref_name }}${{ inputs.dry-run && ' (dry run)' || '' }}
+# Shows in the run history whether a run only checked or published. Without a name, GitHub shows a push's commit message.
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Release from {0}{1}', github.ref_name, inputs.dry-run && ' (dry run)' || '') || '' }}
 
 on: # https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows
+  # Every push to main starts only this workflow: it runs the same checks as a pull request, and releases when the push
+  # changes a version in .ci/release-trigger.sh.
+  push:
+    branches: [main]
   workflow_dispatch:
     # https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch
     inputs:
@@ -18,6 +23,11 @@ on: # https://docs.github.com/en/actions/reference/workflows-and-actions/events-
         description: Build and run release validation on every target with a recipe, without creating a tag or release
         type: boolean
         default: true
+      product:
+        description: What to try or to release
+        type: choice
+        options: [binaries, node-wrapper, both]
+        default: binaries
 
 defaults:
   run:
@@ -28,33 +38,73 @@ permissions:
 
 jobs:
   ###########################################################
+  plan:
+    ###########################################################
+    name: Decide what to release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      binaries: ${{ steps.plan.outputs.binaries }}
+      wrapper: ${{ steps.plan.outputs.wrapper }}
+      publish: ${{ steps.plan.outputs.publish }}
+      version: ${{ steps.plan.outputs.version }}
+
+    steps:
+      - name: Git Checkout
+        # https://github.com/actions/checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Install: Node.js, pnpm and dependencies"
+        uses: ./.github/actions/setup-updater
+
+      - name: "Check: version to release"
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+          FORK: ${{ github.event.repository.fork }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          PRODUCT: ${{ inputs.product }}
+        run: |
+          gh auth setup-git
+          node binaries/release-trigger.ts
+
+  ###########################################################
   build:
     ###########################################################
+    needs: plan
     # A reusable workflow can only request permissions its caller grants.
     permissions:
       actions: read
       contents: read
     uses: ./.github/workflows/build.yml
+    with:
+      before: ${{ github.event.before }}
+      # By hand, the wrapper needs no archives. After a push, what else has changed decides.
+      native: ${{ needs.plan.outputs.binaries == 'true' && 'all' || inputs.product == 'node-wrapper' && 'none' || '' }}
 
   ###########################################################
   npm-packages:
     ###########################################################
-    # Packs the npm packages of these archives and installs them in new projects on every target, as the Wrapper
-    # workflow does with a published release. Only in a dry run, because a release publishes no npm packages yet.
+    # Packs the npm packages and installs them in new projects on every target, as the Wrapper workflow does. A published
+    # version cannot be changed, so a problem must show before it exists. The "npm" job publishes the same packages.
     name: npm packages
-    needs: build
-    if: inputs.dry-run
+    needs: [plan, build]
+    if: needs.plan.outputs.binaries == 'true' || needs.plan.outputs.wrapper != ''
     uses: ./.github/workflows/wrapper.yml
     with:
-      candidate: true
+      # Without a release of the binaries, with those of the pinned release.
+      candidate: ${{ needs.plan.outputs.binaries == 'true' }}
+      wrapper-version: ${{ needs.plan.outputs.wrapper }}
 
   ###########################################################
-  release:
+  draft:
     ###########################################################
-    name: Publish release
-    needs: build
-    # Only main creates releases.
-    if: ${{ !inputs.dry-run && github.ref == 'refs/heads/main' }}
+    name: Prepare release
+    needs: [plan, build, npm-packages]
+    if: needs.plan.outputs.publish == 'true' && needs.plan.outputs.binaries == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
@@ -62,9 +112,11 @@ jobs:
       queue: max
 
     permissions:
-      contents: write # to create the tag and release
-      id-token: write # to sign the build provenance
-      attestations: write # to store the build provenance
+      contents: write # to create the draft
+
+    outputs:
+      tag: ${{ steps.prepare.outputs.tag }}
+      checksums: ${{ steps.draft.outputs.checksums }}
 
     steps:
       - name: Git Checkout
@@ -102,7 +154,7 @@ jobs:
 
       - name: "Prepare: release assets"
         id: prepare
-        # The assets go to their own directory, from which the next steps attest and publish them.
+        # The assets go to their own directory, from which a later step uploads them.
         run: pnpm binaries:release release-downloads release-assets "$GITHUB_REPOSITORY" --require-all-targets
 
       - name: "Check: release tag is unused"
@@ -116,7 +168,8 @@ jobs:
           node binaries/sources/git-pins.ts
           # A published release is immutable; a correction needs the next packaging revision.
           if response=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" 2>&1); then
-            echo "Tag $TAG already exists; increase the packaging revision." >&2
+            echo "Another run has released $TAG meanwhile. Who acts: whoever started this run. Nothing is left to do for" \
+              "this version. For another release, change the version in .ci/release-trigger.sh." >&2
             exit 1
           # Only a missing tag means unused; an API or network failure must not pass for one.
           elif ! grep -q 'HTTP 404' <<< "$response"; then
@@ -131,15 +184,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node binaries/compatibility.ts --publish "$GITHUB_REPOSITORY" release-assets/*.native-artifact.json
 
-      - name: "Attest: build provenance"
-        # https://github.com/actions/attest-build-provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: |
-            release-assets/*.tar.gz
-            release-assets/*.zip
-
-      - name: "Publish: GitHub release"
+      - name: "Upload: draft of the GitHub release"
+        id: draft
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.prepare.outputs.tag }}
@@ -148,7 +194,224 @@ jobs:
         # https://cli.github.com/manual/gh_release_create
         run: |
           read -r -a assets <<< "$ASSETS"
-          # Upload everything to a draft first, so the release never becomes visible with missing assets.
+          # An interrupted run can have left a draft, which would otherwise stay beside the new one.
+          drafts=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft and .tag_name == env.TAG) | .id')
+          for draft in $drafts; do gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/$draft"; done
+          # Upload everything to a draft first, so the release never becomes visible incomplete or unsigned.
           gh release create "$TAG" --draft --title "$TAG" --notes-file release-notes.md \
             --target "$GITHUB_SHA" "${assets[@]}"
-          gh release edit "$TAG" --draft=false
+          echo "checksums=$(sha256sum < SHA256SUMS)" >> "$GITHUB_OUTPUT"
+
+  ###########################################################
+  release:
+    ###########################################################
+    # A job of its own, because npm trusts this whole file: every job here that can get an ID token can publish on npm.
+    # So this one installs nothing, while the one before runs packages of others.
+    name: Publish release
+    needs: draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: native-release
+      queue: max
+
+    permissions:
+      contents: write # to create the tag and release
+      id-token: write # to sign the build provenance
+      attestations: write # to store the build provenance
+
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.draft.outputs.tag }}
+
+    steps:
+      - name: "Download: checksums of the draft"
+        env:
+          CHECKSUMS: ${{ needs.draft.outputs.checksums }}
+        run: |
+          gh release download "$TAG" --pattern SHA256SUMS
+          if [[ $(sha256sum < SHA256SUMS) != "$CHECKSUMS" ]]; then
+            echo "Another run has replaced the draft of $TAG that this run had prepared. Who acts: whoever started this" \
+              "release. Wait for the other run. If it fails as well, start Release again from main." >&2
+            exit 1
+          fi
+
+      - name: "Attest: build provenance"
+        # https://github.com/actions/attest-build-provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: SHA256SUMS
+
+      - name: "Publish: GitHub release"
+        # https://cli.github.com/manual/gh_release_edit
+        run: |
+          # An earlier attempt of this job can have published it and still have failed, if GitHub's answer got lost.
+          # Not asked inside the condition: there, a failed request would count as "no draft", and npm would publish.
+          draft=$(gh release view "$TAG" --json isDraft --jq .isDraft)
+          if [[ $draft == true ]]; then
+            # The job before has checked this, too. But somebody can repeat only this one, after a newer release.
+            # It does not compare the contents again. That would matter only if two releases were prepared at the same
+            # time, and the second one took away what the first one has added.
+            published=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq \
+              '.[] | select(.draft | not) | .tag_name | select(startswith(env.TAG | split(".")[0] + "."))')
+            newest=$(sort --version-sort <<< "$published"$'\n'"$TAG" | tail -n 1)
+            if [[ $newest != "$TAG" ]]; then
+              echo "$newest is published already, so $TAG can no longer be published. Who acts: whoever repeated this job." \
+                "$newest contains its changes, too. For another release, change the version in .ci/release-trigger.sh." >&2
+              exit 1
+            fi
+            gh release edit "$TAG" --draft=false
+          fi
+
+  ###########################################################
+  next-version:
+    ###########################################################
+    # Right after the release, also when npm has a problem: main must never keep the number of a published version.
+    name: Prepare the next version
+    needs: [plan, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: native-release
+      queue: max
+
+    permissions:
+      contents: write # to push the next revision to main
+
+    steps:
+      - name: Git Checkout
+        # https://github.com/actions/checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Install: Node.js, pnpm and dependencies"
+        uses: ./.github/actions/setup-updater
+
+      - name: "Commit: next packaging revision"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          gh auth setup-git
+          node binaries/next-version.ts binaries "$VERSION"
+
+  ###########################################################
+  npm:
+    ###########################################################
+    # After the release on GitHub, because the packages name its archives as the address for a download.
+    # npm trusts this workflow by the name of its file (trusted publishing), so there is no token.
+    # https://docs.npmjs.com/trusted-publishers
+    name: Publish npm packages
+    needs: [plan, npm-packages, release]
+    # Only a release of the binaries has to be on GitHub first. A dry run shows here what would be published.
+    if: >-
+      ${{ !cancelled() && needs.npm-packages.result == 'success'
+      && (needs.plan.outputs.publish == 'false' || needs.plan.outputs.binaries == 'false' || needs.release.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    concurrency:
+      group: npm-publish
+      queue: max
+
+    # A dry run has the right to publish, too. A job of its own without it would protect little: npm checks the name of
+    # this file, but not the branch. So whoever can push a branch can change the file there and publish.
+    permissions:
+      contents: read
+      id-token: write # npm accepts it as the login and signs the provenance with it
+
+    steps:
+      # This job installs no dependencies: no code of others but npm runs where the right to publish is.
+      - name: Git Checkout
+        # https://github.com/actions/checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Install: Node.js"
+        # https://github.com/actions/setup-node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+
+      - name: "Download: tested npm packages"
+        # https://github.com/actions/download-artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-packages-release
+          path: ${{ runner.temp }}/npm-packages
+
+      - name: "Publish: packages of the binaries"
+        if: needs.plan.outputs.binaries == 'true'
+        env:
+          FLAG: ${{ needs.plan.outputs.publish == 'true' && '--publish' || '' }}
+        run: node binaries/npm/publish.ts "$RUNNER_TEMP/npm-packages" @vegardit/portable-postgres-binaries $FLAG
+
+      - name: "Publish: Node.js wrapper"
+        if: needs.plan.outputs.wrapper != ''
+        env:
+          FLAG: ${{ needs.plan.outputs.publish == 'true' && '--publish' || '' }}
+        run: node binaries/npm/publish.ts "$RUNNER_TEMP/npm-packages" @vegardit/portable-postgres $FLAG
+
+  ###########################################################
+  node-wrapper:
+    ###########################################################
+    # After npm, so that a tag always stands for a version that can be installed.
+    name: Release Node.js wrapper on GitHub
+    needs: [plan, npm]
+    if: ${{ !cancelled() && needs.npm.result == 'success' && needs.plan.outputs.publish == 'true' && needs.plan.outputs.wrapper != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # to create the tag and release
+
+    steps:
+      - name: "Publish: GitHub release"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.plan.outputs.wrapper }}
+        # https://cli.github.com/manual/gh_release_create
+        run: |
+          # An earlier attempt of this job can have created it and still have failed, if GitHub's answer got lost.
+          # This address knows only published releases. "gh release view" would also find a draft that somebody has left.
+          if gh api "repos/$GH_REPO/releases/tags/node-v$VERSION" > /dev/null 2>&1; then exit; fi
+          notes="The Node.js wrapper \`@vegardit/portable-postgres\` $VERSION on [npm](https://www.npmjs.com/package/@vegardit/portable-postgres/v/$VERSION)."
+          changes=()
+          previous=$(gh release list --exclude-drafts --limit 100 --json tagName --jq 'map(.tagName | select(startswith("node-v")))[0] // ""')
+          # Without the wrapper's previous tag, GitHub would list the changes since the last native release.
+          if [[ -n $previous ]]; then changes=(--generate-notes --notes-start-tag "$previous"); fi
+          # The repository's "Latest release" stays the native one, whose archives people download from there.
+          gh release create "node-v$VERSION" --title "Node.js wrapper $VERSION" --notes "$notes" "${changes[@]}" \
+            --target "$GITHUB_SHA" --latest=false
+
+  ###########################################################
+  next-wrapper-version:
+    ###########################################################
+    name: Prepare the wrapper's next version
+    needs: [plan, node-wrapper]
+    if: ${{ !cancelled() && needs.node-wrapper.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # to push the next version to main
+
+    steps:
+      - name: Git Checkout
+        # https://github.com/actions/checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Install: Node.js, pnpm and dependencies"
+        uses: ./.github/actions/setup-updater
+
+      - name: "Commit: next development version"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.wrapper }}
+        run: |
+          gh auth setup-git
+          node binaries/next-version.ts node-wrapper "$VERSION"

@@ -73,7 +73,7 @@ npm, pnpm, Bun and Yarn all work. With Yarn, note three things:
 | Package                                | What it decides                                                                    |
 | -------------------------------------- | ---------------------------------------------------------------------------------- |
 | `@vegardit/portable-postgres`          | The API. It contains no PostgreSQL, and its version says nothing about PostgreSQL. |
-| `@vegardit/portable-postgres-binaries` | The PostgreSQL version: `18.7.1` is PostgreSQL 18.7, first packaging.              |
+| `@vegardit/portable-postgres-binaries` | The PostgreSQL version: `18.7.2` is PostgreSQL 18.7, second packaging.             |
 
 So you update PostgreSQL and the wrapper independently of each other.
 This wrapper works with every version of the binaries package for PostgreSQL 18, from `18.7.1` on.

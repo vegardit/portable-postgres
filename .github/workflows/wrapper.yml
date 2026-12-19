@@ -5,10 +5,10 @@
 #
 # Tests the Node.js wrapper on every target against the archives of the native release that
 # wrappers/node/test/native-release.json pins, and the npm packages made of both in new projects.
-# Wrapper-only changes reuse the released archives. The Release workflow's dry run calls it with `candidate`, to test
-# the npm packages of the archives that it built instead.
-# Pushes start this workflow directly. For pull requests and merge groups, the Build workflow calls it, so
-# that its required check covers these tests.
+# Wrapper-only changes reuse the released archives. The Release workflow calls it with `candidate`, to test the npm
+# packages of the archives that it built instead, and then publishes these packages.
+# Pushes to other branches than main start this workflow directly. Otherwise the Build workflow calls it, also for pull
+# requests and merge groups, so that its required check covers these tests.
 #
 # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
 name: Wrapper
@@ -17,6 +17,7 @@ on: # https://docs.github.com/en/actions/reference/workflows-and-actions/events-
   push:
     # The same branches and tags as the Build workflow.
     branches-ignore:
+      - main
       - "dependabot/**"
       - "dependencies/**" # Update Sources workflow
       - "gh-readonly-queue/**" # merge queue
@@ -39,6 +40,10 @@ on: # https://docs.github.com/en/actions/reference/workflows-and-actions/events-
         description: Pack the calling run's native archives, which are not released yet, not the pinned release
         type: boolean
         default: false
+      wrapper-version:
+        description: Version of the wrapper to pack for a release, instead of the one in its package.json
+        type: string
+        default: ""
   workflow_dispatch: # https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch
 
 defaults:
@@ -55,7 +60,8 @@ jobs:
     # When the Build workflow calls this workflow, it runs the repository checks itself. A push that changes
     # only the wrapper starts no Build run, so the checks run here.
     name: Repository checks
-    if: github.event_name == 'push'
+    # A push to main starts the Release workflow, which calls this one and runs the checks itself.
+    if: github.event_name == 'push' && github.workflow == 'Wrapper'
     uses: ./.github/workflows/docs.yml
 
   ###########################################################
@@ -107,6 +113,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE: ${{ inputs.candidate }}
+          VERSION: ${{ inputs.wrapper-version }}
         run: |
           assets=$RUNNER_TEMP/assets
           if [[ $CANDIDATE == true ]]; then
@@ -121,14 +128,18 @@ jobs:
             # The package build checks every archive against the digests of this pinned descriptor.
             cp "$release" "$assets/portable-postgres-${tag#native-v}.json"
           fi
+          # Only in the package: after the release, the Release workflow changes package.json on main. Only now, because the
+          # source bundle among the release files refuses a checkout with changed files.
+          if [[ -n $VERSION ]]; then (cd wrappers/node && npm pkg set "version=$VERSION"); fi
           node wrappers/node/package-tests/pack.ts "$assets" "$RUNNER_TEMP/npm-packages"
 
       - name: "Share: npm packages"
         # https://github.com/actions/upload-artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          # Not portable-postgres-*, which the release workflow takes for native archives.
-          name: npm-packages
+          # Not portable-postgres-*, which the release workflow takes for native archives. Two names, because one run of
+          # it can call this workflow twice: for what it publishes, and through Build for a change of the wrapper.
+          name: ${{ (inputs.candidate || inputs.wrapper-version != '') && 'npm-packages-release' || 'npm-packages' }}
           path: ${{ runner.temp }}/npm-packages
           if-no-files-found: error
           compression-level: 0
@@ -286,7 +297,7 @@ jobs:
         # https://github.com/actions/download-artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: npm-packages
+          name: ${{ (inputs.candidate || inputs.wrapper-version != '') && 'npm-packages-release' || 'npm-packages' }}
           path: ${{ runner.temp }}/npm-packages
 
       - name: "Download: native archive of this run"

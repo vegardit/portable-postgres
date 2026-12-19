@@ -7,7 +7,7 @@
 
 /** Checks native build recipes, documented settings, and the CI rules that gate a merge. */
 import { spawnSync } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import {
@@ -129,7 +129,42 @@ it("the native scope of a pull request compares the tested merge with its first 
   // The event's base SHA can predate the merge's base and is absent from the depth-2 checkout.
   expect(scope).not.toContain("pull_request.base.sha");
   expect(scope).toContain("HEAD^2");
-  expect(scope).toMatch(/git diff [^\n]*"?HEAD\^1"? HEAD /);
+  expect(scope).toContain("base='HEAD^1'");
+  const options = '--quiet --no-renames --ignore-submodules=none "$base" HEAD';
+  expect(captures(scope!, /git diff ([^\n]*) -- /g)).toEqual([options, options]);
+});
+
+it("a push to main starts only the Release workflow, which checks what a pull request would", async () => {
+  const on = async (name: string) =>
+    /^on:[^\n]*\n((?:[ \t][^\n]*\n|\n)*)/m.exec(
+      (await read(".github/workflows/" + name + ".yml")).replaceAll("\r\n", "\n"),
+    )![1]!;
+  for (const name of ["build", "docs", "wrapper"]) {
+    await expect(on(name), name).resolves
+      .toMatch(/^ {2}push:\n(?: {4}#[^\n]*\n)* {4}branches-ignore:\n {6}- main\b/m);
+  }
+  // Without paths: a push that only changes a version has to start it, too.
+  await expect(on("release")).resolves
+    .toMatch(/^ {2}push:\n {4}branches: \[main\]\n {2}workflow_dispatch:/m);
+  const release = await read(".github/workflows/release.yml");
+  expect(release).toContain("before: ${{ github.event.before }}");
+});
+
+it("jobs that can publish on npm install no packages of others", async () => {
+  // npm trusts the whole workflow file. So every job in it that can get an ID token can publish, whatever it needs the
+  // token for.
+  const jobs = (await read(".github/workflows/release.yml")).replaceAll("\r\n", "\n")
+    .split(/^ {2}(?=[a-z-]+:\n)/m).filter(job => /^ {6}id-token: write\b/m.test(job));
+  expect(jobs.map(job => job.split(":")[0])).toEqual(["release", "npm"]);
+  for (const job of jobs) expect(job).not.toMatch(/pnpm|setup-updater|npm (?:ci|install)\b/);
+});
+
+it("no workflow takes a failed request for an answer", async () => {
+  // Bash does not stop at a command that fails inside a condition. It compares the empty output instead.
+  for (const name of await readdir(join(root, ".github/workflows"))) {
+    const conditions = captures(await read(".github/workflows/" + name), /(\[\[? .*)/g);
+    expect(conditions.filter(line => /\$\((?:gh|git|curl) /.test(line)), name).toEqual([]);
+  }
 });
 
 it("pushes and pull requests skip the native builds for the same paths", async () => {

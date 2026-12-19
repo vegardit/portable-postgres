@@ -16,7 +16,7 @@ import { pinFiles } from "./update.ts";
 
 const branch = "dependencies/sources";
 const ref = "refs/heads/" + branch;
-const botEmail = "41898282+github-actions[bot]@users.noreply.github.com";
+export const botEmail = "41898282+github-actions[bot]@users.noreply.github.com";
 const subject = "chore: Update pinned sources";
 const pins = Object.values(pinFiles).map(repositoryPath);
 const reviews = new Set(Object.values(reviewFiles).map(repositoryPath));

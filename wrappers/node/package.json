@@ -1,8 +1,19 @@
 {
   "name": "@vegardit/portable-postgres",
-  "version": "0.0.0",
-  "private": true,
-  "description": "Portable PostgreSQL with bundled extensions for local development and tests: an embedded-postgres style server without Docker.",
+  "version": "0.1.0-dev",
+  "description": "Portable PostgreSQL with bundled extensions for local development and tests: start and stop an embedded-style PostgreSQL server from your test code, with no installer and no Docker.",
+  "keywords": [
+    "postgres",
+    "postgresql",
+    "embedded",
+    "embedded-postgres",
+    "portable",
+    "testing",
+    "integration-testing",
+    "pgvector",
+    "timescaledb"
+  ],
+  "homepage": "https://github.com/vegardit/portable-postgres/tree/main/wrappers/node#readme",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/vegardit/portable-postgres.git",

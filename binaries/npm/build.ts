@@ -37,10 +37,10 @@ import { root } from "../paths.ts";
 import { archivedManifestText, requireReviewed } from "../release.ts";
 import { nativeArchiveName } from "../sources/version.ts";
 
-// The npm scope is provisional until the owner decides it; every name derives from this prefix.
-const packagePrefix = "@vegardit/portable-postgres-";
+/** Every name of a native npm package derives from this prefix. */
+export const packagePrefix = "@vegardit/portable-postgres-";
 const binariesPackage = packagePrefix + "binaries";
-const wrapperPackage = "@vegardit/portable-postgres";
+export const wrapperPackage = "@vegardit/portable-postgres";
 const repository = "https://github.com/vegardit/portable-postgres";
 
 const platforms: Record<ArtifactTarget, { label: string; os: string; cpu: string; libc?: string }> =

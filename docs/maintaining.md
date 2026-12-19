@@ -3,6 +3,22 @@
 Use this guide when deciding whether to merge a change, operating the source updater, or publishing a release.
 For setup, platform build commands and preparing a pull request, see [Contributing](../CONTRIBUTING.md).
 
+## Contents
+
+- [Reviewing a pull request before merge](#reviewing-a-pull-request-before-merge)
+  - [Check the native build](#check-the-native-build)
+  - [Decide whether to accept the evidence](#decide-whether-to-accept-the-evidence)
+- [Operating the source updater](#operating-the-source-updater)
+  - [Reviewing an update from the bot](#reviewing-an-update-from-the-bot)
+- [Releasing](#releasing)
+  - [Publishing a release](#publishing-a-release)
+  - [Version numbers](#version-numbers)
+  - [After a failed release](#after-a-failed-release)
+  - [Local release checks](#local-release-checks)
+  - [How publication works](#how-publication-works)
+  - [npm packages](#npm-packages)
+  - [What's in the source bundle](#whats-in-the-source-bundle)
+
 ## Reviewing a pull request before merge
 
 Merging into `main` records our approval of the change, including its license and host evidence.
@@ -216,31 +232,79 @@ See [Updating pinned sources](../CONTRIBUTING.md#updating-pinned-sources) for th
 
 ## Releasing
 
-Start the [Release workflow](../.github/workflows/release.yml) manually.
-Choose the branch and the `dry-run` setting when you start the run.
+### Publishing a release
 
-- **Dry run (default).** Leave `dry-run` enabled to build all six targets, run their native tests,
-  validate their license and host reviews, and compare the targets.
-  A pending review fails the run.
-  A dry run then prepares the release assets as the publish job does, makes the npm packages from them,
-  and tests these in new projects on every target, as the [Wrapper workflow](../.github/workflows/wrapper.yml) does.
-  Only the test that downloads from the release is left out, because the release does not exist yet.
-  It creates no tag and publishes nothing.
-- **Publish.** Select `main` and turn off `dry-run`.
-  Only the Release workflow publishes native releases, and only from `main`.
+1. In [.ci/release-trigger.sh](../.ci/release-trigger.sh), change the version of what you want to release:
+   - `BINARIES_RELEASE_VERSION`: the PostgreSQL binaries. Use the version that `main` contains, for example `18.7-r2`.
+   - `NODE_WRAPPER_RELEASE_VERSION`: the Node.js wrapper. You choose the version, for example `0.2.0`.
+2. Push this change to `main`.
 
-Release publication, the source updater and its finalizer use the same queue through their publication steps.
-If a queued release's tag now belongs to different pins on `main`, start Release again from `main`.
+The [Release workflow](../.github/workflows/release.yml) then builds and tests everything,
+and publishes the release on GitHub and the [npm packages](#npm-packages) on npm. You can release both in one push.
+A published version can never be changed, and no further question comes before it is published.
 
-A published release is immutable.
-Its tag includes the PostgreSQL version and packaging revision, for example `native-v18.7-r1`.
-To publish a correction, use the [next packaging revision](../CONTRIBUTING.md#archive-names-and-revisions).
+Only a push that changes the version releases. Every other push to `main` starts the same workflow, but only for the checks.
+In a fork, no push releases.
+If the version is released already, or `main` contains another one, the run stops before the build and names the right version.
+Then nothing of the push is released, also not the other product.
+The message says whether pushing the correction is enough, or whether you have to start the workflow by hand afterwards.
+
+You can try a release without publishing anything: start the workflow by hand, choose one product or `both`, and leave `dry-run` enabled.
+It tries the versions in `.ci/release-trigger.sh`, or the next ones if those are released already.
+To try a new version before you release it, change its line on a branch other than `main`, and start the workflow from there.
+A dry run makes the same checks as a release, creates no tag, and its last job shows what it would publish on npm.
+A pending license or host review fails it, as it fails a release.
+
+To take back a release that is not published yet, first cancel its run if it is still going, because a new push does not stop it.
+Then set the version back to the last released one and push. This releases nothing.
+
+A published release is immutable. To publish a correction, release the next packaging revision.
 
 The README describes the npm packages and the Node.js wrapper as they will be published.
-Until the wrapper's first release, its package is private and the README's `startPostgres` examples do not run.
+Until their first release, the install commands in the README fail.
 The README promises that a minor version or packaging revision never removes an extension or raises a host requirement.
 The Build workflow's job **Compare targets** checks this against the previous release, for pull requests and releases.
 When it fails, undo the change that causes it or keep it for the next major version of PostgreSQL.
+
+### Version numbers
+
+The version of a **native release** consists of the PostgreSQL version and the packaging revision.
+PostgreSQL 18.7 with revision 2 is `18.7-r2`, with the tag `native-v18.7-r2`.
+The revision counts our releases of the same PostgreSQL version. Two files on `main` contain the version of the next release,
+and you change neither of them by hand:
+
+- [sources.json](../binaries/sources/sources.json) contains the PostgreSQL version.
+  The source updater sets it, and then also sets the revision back to 1.
+- [revision.json](../binaries/sources/revision.json) contains the revision.
+  After a release, the Release workflow raises it by 1 in a commit of its own. Pull before your next push.
+
+The **npm packages with the PostgreSQL binaries** are `@vegardit/portable-postgres-binaries` and the six platform packages.
+They have the version of the native release, with the revision as the third number: `18.7-r2` is `18.7.2` on npm.
+Their `package.json` files are not in this repository. The build creates them with this version, so there is nothing to set.
+
+The **npm package of the Node.js wrapper** is `@vegardit/portable-postgres`.
+It has a version of its own, which does not depend on native releases. You choose it when you release:
+
+- the next patch version if there are only fixes,
+- the next minor version if there is something new,
+- the next major version if code that uses the wrapper has to change. Before `1.0.0`, the next minor version is enough for that.
+
+You do not change [wrappers/node/package.json](../wrappers/node/package.json) yourself.
+The release packs the wrapper with the version that you chose, with the tag `node-v0.2.0` for example.
+Afterwards the workflow sets `package.json` to the next patch version with the suffix `-dev`, such as `0.2.1-dev`,
+so that you can tell a development build from the release.
+
+### After a failed release
+
+- **If it failed by accident,** for example because a download was interrupted, choose **Re-run failed jobs**.
+  This works for 14 days, because GitHub keeps the tested packages that long. What is published already stays as it is.
+- **If something has to be fixed before the release is on GitHub,** push the fix to `main`.
+  Then start the Release workflow by hand from `main`, choose what is missing, and turn `dry-run` off. The version stays the same.
+- **If the workflow itself has to be fixed after something is published,** release the next version,
+  because a repeated run uses the old workflow.
+
+Release publication, the source updater and its finalizer use the same queue through their publication steps.
+If a queued release's tag now belongs to different pins on `main`, start Release again from `main`.
 
 ### Local release checks
 
@@ -257,13 +321,14 @@ or `python3` on Linux and macOS. Use the version in [.python-version](../.python
   It publishes nothing.
 
 To exercise the Linux x64 build job and its release validation locally, use [act](https://github.com/nektos/act)
-with the Build workflow, which the Release workflow runs first.
+with the Build workflow, which the Release workflow calls after it has decided what to release.
 
 ```sh
 act workflow_dispatch -W .github/workflows/build.yml --matrix output:linux-x64
 ```
 
-act refuses the Release workflow itself, whose publish job uses `queue` in its `concurrency` (act 0.2.89).
+act refuses the Release workflow itself, whose publish job uses `queue` in its `concurrency` (act 0.2.99).
+Even if a later version accepts it, the workflow publishes nothing when act runs it.
 Its artifact server also cannot accept the Build workflow's upload action,
 so a dry run's release assets and npm package tests run only on GitHub.
 [Release tests](../tests/release.test.ts) cover the asset checks, checksums, descriptor and release notes.
@@ -273,17 +338,54 @@ so a dry run's release assets and npm package tests run only on GitHub.
 1. **Build and test.** Release calls the same Build workflow used on pull requests.
    Publishing requires every archive to pass release validation, the same contents on every target,
    and compatibility with the previous release of the same PostgreSQL major version.
-2. **Prepare release assets.** The publish job downloads the archives from its own run.
+2. **Prepare the release.** A job downloads the archives from its own run.
    It reads their manifests without unpacking the full archives again.
    It checks that all six targets are present, match the checkout's release version and source pins,
    and carry verified reviews. It then compares their contents.
    It writes the per-target manifests, `SHA256SUMS`, a descriptor with each archive's URL and SHA-256, and the release notes.
    It also packs the source bundle.
-3. **Attest and publish.** The job checks that the tag is unused and repeats the comparison with the previous release,
+   The job then checks that the tag is unused and repeats the comparison with the previous release,
    because another release can have been published since the build.
-   If a newer release of the same PostgreSQL major version exists by then, it publishes nothing: start Release again from `main`.
-   Then it attests the provenance of the archives.
-   It uploads the assets to a draft GitHub release, then publishes the draft once all assets are in place.
+   If a newer release of the same PostgreSQL major version exists by then, it publishes nothing, because the newer one
+   contains its changes, too.
+   Finally, it uploads the assets to a draft GitHub release.
+3. **Sign and publish.** A second job attests the provenance of the files in `SHA256SUMS`.
+   It looks for a newer release once more, because you can repeat this job alone, and then publishes the draft.
+   Until then, nothing is public.
+4. **Prepare the next version.** A job of its own raises the packaging revision on `main`,
+   unless the source updater has moved on to another version already.
+5. **Publish to npm.** Another job publishes the [npm packages](#npm-packages) that the run has tested.
+   For the Node.js wrapper, its tag, its GitHub release and the next version follow after that.
+
+### <a name="npm-packages"></a>npm packages
+
+The job **Publish npm packages** publishes the six platform packages, then the binaries package,
+so that nobody can install that one while a platform package is missing. It also publishes the Node.js wrapper.
+These are the same packages that the run has tested. See [Version numbers](#version-numbers) for their versions.
+
+If this job fails, the release of the binaries on GitHub is complete already. See [After a failed release](#after-a-failed-release).
+
+A published version can never be changed.
+If npm has one of the versions with other content, the job stops. It checks this for all packages with the binaries
+before it publishes the first of them, and then for the wrapper.
+So when you release both, the binaries can be on npm although the wrapper is refused. They are released on GitHub by then, too.
+
+Each version gets one tag: `latest` if it is the highest one, otherwise `pg18` if it is the highest of PostgreSQL 18, otherwise `backfill`.
+
+#### Setting up npm
+
+The Release workflow has no npm token. npm lets it publish because each package trusts its file, `release.yml`.
+This covers every job in the file with the permission `id-token: write`, so such a job must not install packages of others.
+A maintainer with npm rights for `@vegardit` sets this up once, and again for a target that is new:
+
+1. Run `npm login`.
+2. Run `node binaries/npm/setup.ts` to see what it will do, then again with `--apply`.
+   Use a terminal of your own, because npm asks for your second factor. It offers to skip it for the next five minutes.
+   The script publishes an empty version `0.0.0` of each package that does not exist yet, because npm trusts a workflow only for a package that exists.
+3. Publish a release of the binaries and one of the wrapper within two days.
+   npm drops a trust entry that nothing was published with by then.
+4. In each package's settings on npmjs.com, select **Require two-factor authentication and disallow tokens**.
+   The workflow needs no token, so nobody can publish with a stolen one.
 
 ### What's in the source bundle
 

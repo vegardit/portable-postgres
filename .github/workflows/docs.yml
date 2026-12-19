@@ -5,7 +5,7 @@
 #
 # Checks Markdown changes, for which the Build workflow skips its native builds. The repository checks
 # still apply to them: dprint formats Markdown, and tests compare documented settings with the code.
-# Pull requests run these checks through the Build workflow, whose readiness check requires them.
+# Pull requests and pushes to main run these checks through the Build workflow, whose readiness check requires them.
 #
 # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
 name: Documentation
@@ -14,6 +14,7 @@ on: # https://docs.github.com/en/actions/reference/workflows-and-actions/events-
   push:
     # The same branches and tags as the Build workflow.
     branches-ignore:
+      - main
       - "dependabot/**"
       - "dependencies/**" # Update Sources workflow
       - "gh-readonly-queue/**" # merge queue
@@ -21,6 +22,7 @@ on: # https://docs.github.com/en/actions/reference/workflows-and-actions/events-
       - "**"
     paths:
       - "**/*.md"
+      - ".ci/**"
   workflow_call:
 
 defaults:

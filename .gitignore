@@ -5,6 +5,7 @@
 
 .*
 !.actrc
+!.ci/
 !.dockerignore
 !.editorconfig
 !.eslintignore

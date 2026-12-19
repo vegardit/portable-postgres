@@ -1,6 +1,6 @@
 # portable-postgres
 
-[![Build Status](https://github.com/vegardit/portable-postgres/workflows/Build/badge.svg "GitHub Actions")](https://github.com/vegardit/portable-postgres/actions?query=workflow%3A%22Build%22)
+[![Build Status](https://github.com/vegardit/portable-postgres/actions/workflows/release.yml/badge.svg?branch=main "GitHub Actions")](https://github.com/vegardit/portable-postgres/actions/workflows/release.yml?query=branch%3Amain)
 [![License](https://img.shields.io/github/license/vegardit/portable-postgres.svg?color=blue&label=License)](LICENSE.txt)
 
 1. [What is it?](#what-is-it)
@@ -348,8 +348,8 @@ test("stores an item", async () => {
 
 | Part                                   | Version                                    | Example                                       |
 | -------------------------------------- | ------------------------------------------ | --------------------------------------------- |
-| Native archives                        | PostgreSQL version and packaging revision  | `18.7-r1`, with the Git tag `native-v18.7-r1` |
-| Binaries package and platform packages | The same, in npm form                      | `18.7.1`                                      |
+| Native archives                        | PostgreSQL version and packaging revision  | `18.7-r2`, with the Git tag `native-v18.7-r2` |
+| Binaries package and platform packages | The same, in npm form                      | `18.7.2`                                      |
 | Node.js wrapper                        | Its own version, independent of PostgreSQL |                                               |
 
 The packaging revision starts at 1 for each PostgreSQL version.

@@ -197,7 +197,8 @@ if (import.meta.main) {
   if (newer !== undefined) {
     console.error(
       `${newer} is published already, so ${version} can no longer be published: an update from it to ${newer}`
-        + " could take something away. Who acts: whoever started this release. Start Release again from main.",
+        + ` could take something away. Who acts: whoever started this release. ${newer} contains its changes, too.`
+        + " For another release, change the version in .ci/release-trigger.sh.",
     );
     process.exitCode = 1;
   } else if (tag === undefined) {
