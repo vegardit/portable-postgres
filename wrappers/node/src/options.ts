@@ -125,14 +125,17 @@ export interface StartOptions {
    */
   readonly database?: string | undefined;
   /**
-   * Libraries that the server loads at its start (`shared_preload_libraries`), in this order. The start creates no
-   * extension: run `CREATE EXTENSION` in each database that uses one. With `"timescaledb"` its telemetry is off. With
-   * `"pg_cron"` its jobs belong to the database of the option `database`, which the start creates only after the server
-   * runs, so pg_cron's launcher may log once that the database does not exist before it connects; the jobs run in
-   * background workers. With either of the two, `max_worker_processes` is 16 instead of PostgreSQL's 8, because their
-   * workers would otherwise leave none for parallel queries. `settings` can change these defaults
-   * (`cron.database_name`, `cron.use_background_workers`, `max_worker_processes`), but not the telemetry. The other
-   * bundled extensions need no preload. Default: none.
+   * Libraries that the server loads at its start (`shared_preload_libraries`), in this order. Run `CREATE EXTENSION`
+   * yourself in each database that uses one. The other bundled extensions need no preload. The default is none.
+   *
+   * With `"timescaledb"`, telemetry stays off. The wrapper defaults `timescaledb.max_background_workers` to 0 for
+   * all databases to prevent the Apache-only build's job history cleanup from failing.
+   *
+   * With `"pg_cron"`, jobs run in background workers and belong to the database named by `database`. The wrapper
+   * creates it after the server starts, so pg_cron's launcher may log once that it does not exist before connecting.
+   *
+   * With either library, `max_worker_processes` defaults to 16 to leave room for parallel queries. You can override
+   * this limit, `timescaledb.max_background_workers`, `cron.database_name` and `cron.use_background_workers` in `settings`.
    */
   readonly preload?: readonly PreloadLibrary[] | undefined;
   /**

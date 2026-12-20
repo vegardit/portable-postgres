@@ -120,6 +120,7 @@ describe("preloaded libraries and TLS", { skip }, () => {
         // Asked after CREATE EXTENSION, which loads the library that defines the setting.
         if (library === "timescaledb") {
           assert.equal(await query(instance, "SHOW timescaledb.telemetry_level;"), "off");
+          assert.equal(await query(instance, "SHOW timescaledb.max_background_workers;"), "0");
         }
       });
     }
@@ -138,6 +139,7 @@ describe("preloaded libraries and TLS", { skip }, () => {
           "SELECT datname FROM pg_stat_activity WHERE backend_type = 'pg_cron launcher';", "other");
         for (const library of libraries) await query(instance, exercises[library]);
         assert.equal(await query(instance, "SHOW timescaledb.telemetry_level;"), "off");
+        assert.equal(await query(instance, "SHOW timescaledb.max_background_workers;"), "0");
         assert.equal(
           await query(instance, "SELECT count(*) FROM pg_extension WHERE extname <> 'plpgsql';"),
           "4",

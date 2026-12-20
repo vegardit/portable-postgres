@@ -154,6 +154,14 @@ console.log(rows.map(row => row.extname).join(", "));
 await client.end();
 ```
 
+When you preload TimescaleDB, the wrapper sets `timescaledb.max_background_workers` to `0` by default.
+This disables all TimescaleDB background jobs in every database to prevent
+[a recurring job history cleanup error in the Apache-only build](https://github.com/timescale/timescaledb/issues/11367).
+Hypertables and pg_cron still work.
+
+To override this default, use `settings: { "timescaledb.max_background_workers": 4 }`.
+Enabling background workers can cause the cleanup error to return.
+
 pg_cron can only be created in one database, by default in that of the option `database`.
 To run a job in another one, schedule it with `cron.schedule_in_database()`.
 

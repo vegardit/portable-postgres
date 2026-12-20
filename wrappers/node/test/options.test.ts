@@ -85,6 +85,7 @@ test("keeps the order of preload and settings, and the settings' names in lowerc
       search_path: "",
       max_connections: 20,
       jit: false,
+      "timescaledb.max_background_workers": 4,
       // The value that the restricted settings allow, in each spelling that the wrapper accepts.
       password_encryption: "SCRAM-SHA-256",
       log_destination: " stderr ,STDERR",
@@ -102,6 +103,7 @@ test("keeps the order of preload and settings, and the settings' names in lowerc
     ["search_path", ""],
     ["max_connections", 20],
     ["jit", false],
+    ["timescaledb.max_background_workers", 4],
     ["password_encryption", "SCRAM-SHA-256"],
     ["log_destination", " stderr ,STDERR"],
     ["log_error_verbosity", "Verbose"],

@@ -82,7 +82,7 @@ test("writes the wrapper's defaults, the values of the options, and then the cal
     wrapperConfiguration({ ...plain, durability: "durable", preload: ["timescaledb"] }),
     header
       + "lc_messages = 'C'\nmax_worker_processes = '16'\nshared_preload_libraries = 'timescaledb'\n"
-      + "timescaledb.telemetry_level = 'off'\n",
+      + "timescaledb.telemetry_level = 'off'\ntimescaledb.max_background_workers = '0'\n",
   );
   assert.equal(
     wrapperConfiguration({
@@ -104,6 +104,7 @@ test("writes the wrapper's defaults, the values of the options, and then the cal
       settings: [
         ["lc_messages", "en_US.UTF-8"],
         ["cron.use_background_workers", false],
+        ["timescaledb.max_background_workers", 4],
         ["work_mem", 65_536],
         ["random_page_cost", 1.5],
         ["custom.path", "C:\\Program Files\\x"],
@@ -118,8 +119,10 @@ test("writes the wrapper's defaults, the values of the options, and then the cal
       "shared_preload_libraries = 'pg_stat_statements,pg_cron,timescaledb,pg_textsearch'",
       "fsync = 'off'",
       "timescaledb.telemetry_level = 'off'",
+      "timescaledb.max_background_workers = '0'",
       "lc_messages = 'en_US.UTF-8'",
       "cron.use_background_workers = 'off'",
+      "timescaledb.max_background_workers = '4'",
       "work_mem = '65536'",
       "random_page_cost = '1.5'",
       "custom.path = 'C:\\\\Program Files\\\\x'",

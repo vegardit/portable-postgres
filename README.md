@@ -97,8 +97,8 @@ Do not use them for production databases.
 - No Zstandard compression.
   PostgreSQL supports gzip and LZ4 for backups and LZ4 for TOAST column storage.
 - `psql` has no line editing or command history, because readline is excluded.
-- TimescaleDB is the Apache-only build.
-  Features under the Timescale License, such as compression and continuous aggregates, are not included.
+- The Apache-only build of TimescaleDB omits features such as compression and continuous aggregates.
+  See [how to prevent recurring job history errors](#timescaledb-workers).
 - pg_partman has no background worker.
   Call `partman.run_maintenance_proc()` yourself, for example from a pg_cron job.
 - pg_textsearch ranks with statistics over all indexed rows, including rows that row-level security hides.
@@ -171,6 +171,21 @@ max_worker_processes = 16
 
 `max_worker_processes` limits all background workers, including those of pg_cron and TimescaleDB.
 The archives' native tests run with these settings.
+
+<a name="timescaledb-workers"></a>**TimescaleDB job history.**
+The [job that clears old job history](https://github.com/timescale/timescaledb/issues/11367) can repeatedly log
+`functionality not supported under the current "apache" license` after `CREATE EXTENSION timescaledb`.
+
+- **Node.js wrapper.** No action is needed.
+  The [wrapper](wrappers/node/README.md#extensions) disables TimescaleDB background workers by default.
+- **Direct startup with `pg_ctl`.** To prevent the error, add this line to `postgresql.conf` before starting the server.
+
+  ```ini
+  timescaledb.max_background_workers = 0
+  ```
+
+Both approaches disable TimescaleDB jobs in all databases.
+Hypertables and pg_cron still work.
 
 Start the server, connect, and stop the server again:
 

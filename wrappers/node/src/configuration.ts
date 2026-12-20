@@ -54,15 +54,22 @@ export function wrapperConfiguration(
   if (preload.includes("pg_cron")) {
     settings.push(["cron.database_name", config.database], ["cron.use_background_workers", true]);
   }
-  // pg_cron's launcher and running jobs, and TimescaleDB's launcher and its scheduler for each database, take worker
-  // slots from the 8 that PostgreSQL has by default. Measured with all four libraries and five running cron jobs, a
-  // parallel query then got none of its 4 workers, and no line of the log said so; with 16 it got all of them.
+  // Leave room for parallel queries alongside pg_cron jobs and any TimescaleDB workers the caller enables.
+  // With both active and five running cron jobs, a parallel query got none of its 4 workers with 8 slots and all 4
+  // with 16 slots.
   if (preload.includes("pg_cron") || preload.includes("timescaledb")) {
     settings.push(["max_worker_processes", 16]);
   }
   if (preload.length > 0) settings.push(["shared_preload_libraries", preload.join(",")]);
   if (config.durability === "disposable") settings.push(["fsync", false]);
-  if (preload.includes("timescaledb")) settings.push(["timescaledb.telemetry_level", "off"]);
+  if (preload.includes("timescaledb")) {
+    // NOTE: The Apache-only build schedules a history cleanup job it cannot run. Revisit this default when
+    // https://github.com/timescale/timescaledb/issues/11367 is fixed in the bundled version.
+    settings.push(
+      ["timescaledb.telemetry_level", "off"],
+      ["timescaledb.max_background_workers", 0],
+    );
+  }
   return [
     "# Written by @vegardit/portable-postgres for this instance only.",
     ...[...settings, ...config.settings].map(([name, value]) =>
