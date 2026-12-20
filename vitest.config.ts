@@ -8,5 +8,8 @@ export default defineConfig({
     // Many tests hash and validate whole fixture candidates, which can take longer than Vitest's default of
     // five seconds on a busy host. Tests that build several candidates set a longer limit of their own.
     testTimeout: 30_000,
+    // Setting up a repository starts over a dozen Git processes, and on a busy Windows runner that has taken longer than
+    // Vitest's default of ten seconds.
+    hookTimeout: 30_000,
   },
 });
