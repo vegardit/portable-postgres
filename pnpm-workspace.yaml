@@ -5,22 +5,27 @@ packages:
 strictPeerDependencies: true
 allowBuilds:
   dprint: true
+catalogMode: strict
+# Removes catalog entries that no package.json uses. The newer form, catalog.unused with the packages under
+# catalog.entries, hides the catalog from Dependabot, which reads "catalog" as a map of package names. pnpm 13 drops
+# this setting: move to the newer form once Dependabot reads it.
+catalogPrune: true
 # Every dependency version is set here, so that the root and the wrapper share one version of a tool and a
 # version that is held back has its reason next to it. The package.json files refer to it with "catalog:".
 catalog:
   "@dprint/json": ^0.28.3
   "@dprint/markdown": ^0.31.1
-  "@dprint/typescript": ^0.104.1
+  "@dprint/typescript": ^0.104.2
   "@tsconfig/strictest": ^2.0.9
   # The types of the lowest Node.js major version that the wrapper supports.
-  "@types/node": ^26.6.11
+  "@types/node": ^26.6.12
   dprint: ^0.66.3
   dprint-plugin-yaml: ^0.6.0
-  oxlint: ^1.97.0
-  oxlint-tsgolint: ^7.0.2009
+  oxlint: ^1.98.0
+  oxlint-tsgolint: ^7.1.2000
   tap-parser: ^18.3.4
-  tar: ^8.1.6
-  typescript: ^7.0.2
+  tar: ^8.1.10
+  typescript: ^7.1.2
   vitest: ^5.1.2
   zod: ^4.6.7
 overrides:
@@ -32,3 +37,8 @@ update:
   ignoreDeps:
     # Keep the Node.js floor in devEngines a range; pnpm update would otherwise rewrite it to the newest exact release.
     - node
+# Checked for every locked version at each install, also a frozen one. The cooldown in .github/dependabot.yml is a
+# day longer, so that Dependabot proposes no version that the install here still refuses.
+minimumReleaseAge: 2880 # 2 days
+# Remove version-specific cooldown exceptions when their versions leave the lockfile.
+minimumReleaseAgeExcludePrune: true
