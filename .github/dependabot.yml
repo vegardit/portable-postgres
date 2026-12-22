@@ -22,6 +22,10 @@ updates:
       interval: weekly
       day: monday
       time: "14:00"
+    # A day more than minimumReleaseAge in pnpm-workspace.yaml: pnpm refuses to install a younger version, and the
+    # checks of the pull request would fail until the version is old enough.
+    cooldown:
+      default-days: 3
     # Raises the exact pins, but leaves a range such as @types/node ">=26" alone while it admits the release.
     versioning-strategy: increase-if-necessary
     ignore:
@@ -55,6 +59,10 @@ updates:
       interval: weekly
       day: monday
       time: "14:00"
+    # A day more than minimumReleaseAge in pnpm-workspace.yaml: pnpm refuses to install a younger version, and the
+    # checks of the pull request would fail until the version is old enough.
+    cooldown:
+      default-days: 3
     commit-message:
       prefix: build
       prefix-development: build

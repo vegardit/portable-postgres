@@ -52,7 +52,7 @@
     "vitest": "catalog:",
     "zod": "catalog:"
   },
-  "packageManager": "pnpm@12.28.0",
+  "packageManager": "pnpm@12.30.1",
   "devEngines": {
     "runtime": {
       "name": "node",
