@@ -19,12 +19,12 @@ catalog:
   "@tsconfig/strictest": ^2.0.9
   # The types of the lowest Node.js major version that the wrapper supports.
   "@types/node": ^26.6.12
-  dprint: ^0.67.1
+  dprint: ^0.67.2
   dprint-plugin-yaml: ^0.6.0
-  oxlint: ^1.98.0
+  oxlint: ^1.99.0
   oxlint-tsgolint: ^7.1.2000
   tap-parser: ^18.3.4
-  tar: ^8.1.10
+  tar: ^8.2.1
   typescript: ^7.1.2
   vitest: ^5.1.2
   zod: ^4.6.7
