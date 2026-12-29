@@ -6,7 +6,7 @@
   "dependencies": {
     "@types/pg": "8.23.1",
     "@yarnpkg/cli-dist": "4.19.0",
-    "bun": "1.4.5",
+    "bun": "1.5.0",
     "pg": "8.23.1",
     "vite": "8.4.4"
   }
