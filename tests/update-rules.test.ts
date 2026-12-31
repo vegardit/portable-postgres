@@ -44,6 +44,7 @@ it("accepts updates that leave license texts, shipped notice texts and license n
     notes: [],
     licenceFiles: [],
     refreshedNotices: {},
+    changedNotices: [],
     diffs: {},
   });
   // OpenSSL 3.5.10: new files under the license that the reviews approve for the source.
@@ -73,6 +74,7 @@ it("accepts updates that leave license texts, shipped notice texts and license n
     "notices/example.txt": hash("sha256",
       "Copyright (c) 1996-2026, The Example Group" + newline + "Permission  to use" + newline),
   });
+  expect(refreshed.changedNotices).toEqual([]);
 });
 
 it("stops for a new or changed license text and for a changed notice text of a shipped notice", () => {
@@ -82,15 +84,24 @@ it("stops for a new or changed license text and for a changed notice text of a s
     []);
   expect(relicensed.reasons).toEqual(["shipped notice text changed: LICENSE"]);
   expect(relicensed.licenceFiles).toEqual(["LICENSE"]);
-  expect(relicensed.refreshedNotices).toEqual({});
+  // The new bytes are bound here as well: once a maintainer accepts the change, the build must ship them.
+  expect(relicensed.refreshedNotices).toEqual({
+    "notices/example.txt": hash("sha256", "Permission to use" + newline),
+  });
+  expect(relicensed.changedNotices).toEqual(["notices/example.txt"]);
   expect(Object.keys(relicensed.diffs)).toEqual(["LICENSE"]);
   // pg_cron 1.6.7: the notice lines of a source file that ships as a notice change.
-  expect(
-    archiveFindings(pin,
-      comparison([
-        text("include/cron.h", header, header.replace("Regents", "Trustees")),
-      ]), []).reasons,
-  ).toEqual(["shipped notice text changed: include/cron.h"]);
+  const reworded = archiveFindings(pin,
+    comparison([
+      text("include/cron.h", header + "int before;\n",
+        header.replace("Regents", "Trustees") + "int after;\n"),
+    ]), []);
+  expect(reworded.reasons).toEqual(["shipped notice text changed: include/cron.h"]);
+  // The maintainer sees the notice lines, not the code around them.
+  const shown = reworded.diffs["include/cron.h"]!.split("\n");
+  expect(shown.map(line => line[0])).toEqual(["-", "+"]);
+  expect(shown[1]).toContain("Trustees");
+  expect(shown[1]!.slice(1)).toBe(shown[0]!.slice(1).replace("Regents", "Trustees"));
   // lz4 1.10.0: further license files appear, one of them at a path with a space, next to GPL-licensed tools.
   const added = archiveFindings(pin,
     comparison([

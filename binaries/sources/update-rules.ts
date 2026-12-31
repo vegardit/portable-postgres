@@ -19,6 +19,7 @@ import {
   statesTerms,
 } from "../artifact/notice-scan.ts";
 import { additionalNoticeName } from "../artifact/notices.ts";
+import type { StopRecord } from "./update-notice.ts";
 
 /** What `compare-archives.py` reports for one source: paths are relative to the root of the source tree. */
 export type ArchiveComparison = {
@@ -46,11 +47,13 @@ export type ArchiveFindings = {
   /** Source paths whose license text is new or changed. Each one changes a signature of the built tree. */
   licenceFiles: string[];
   /**
-   * Payload notices whose bytes changed while the notice text of their source file did not, each with the
-   * SHA-256 of the new source file. A build ships a copy of that file, so its payload hash must be this one.
+   * Payload notices whose bytes changed, each with the SHA-256 of the new source file. A build ships a copy of
+   * that file, so its payload hash must be this one. A changed notice text is a reason as well.
    */
   refreshedNotices: Record<string, string>;
-  /** The text diff of each existing file whose changed text is a reason, by source path. */
+  /** The payload notices among them whose text changed, which is a reason. The others changed only a year or code. */
+  changedNotices: string[];
+  /** What changed in the text of each existing file whose changed text is a reason, by source path. */
   diffs: Record<string, string>;
 };
 
@@ -137,6 +140,17 @@ function noticeText(path: string, text: string): string {
   return isLicenceFile(path) ? licenceFileSignature(path, text) : noticeSignature(text, path) ?? "";
 }
 
+/** The notice lines that a code file lost and gained. A diff of the whole file would bury them in its code. */
+function noticeLineDiff(path: string, before: string, after: string): string {
+  const [old, current] = [before, after].map(text =>
+    (noticeSignature(text, path) ?? "").split(" | ").filter(Boolean)
+  );
+  return [
+    ...old!.filter(line => !current!.includes(line)).map(line => "-" + line),
+    ...current!.filter(line => !old!.includes(line)).map(line => "+" + line),
+  ].join("\n");
+}
+
 function decoded(base64: string | null): string | undefined {
   return base64 === null ? undefined : decodeText(Buffer.from(base64, "base64"));
 }
@@ -151,6 +165,7 @@ export function archiveFindings(
   const notes: string[] = [];
   const licenceFiles: string[] = [];
   const refreshedNotices: Record<string, string> = {};
+  const changedNotices: string[] = [];
   const diffs: Record<string, string> = {};
   const shipped = shippedNoticeFiles(pin);
   for (const entry of comparison.texts) {
@@ -171,9 +186,14 @@ export function archiveFindings(
       if (terms) licenceFiles.push(entry.path);
       continue;
     }
+    if (payload !== undefined) {
+      refreshedNotices[payload] = createHash("sha256").update(Buffer.from(entry.new!, "base64"))
+        .digest("hex");
+    }
     if (before === undefined) {
       reasons.push("new " + label + ": " + entry.path);
       if (terms) licenceFiles.push(entry.path);
+      if (payload !== undefined) changedNotices.push(payload);
       continue;
     }
     // A license file is compared whole even when it does not ship; code only by its notice lines.
@@ -183,10 +203,11 @@ export function archiveFindings(
     if (!same) {
       reasons.push(label + " text changed: " + entry.path);
       if (terms) licenceFiles.push(entry.path);
-      if (entry.diff !== undefined) diffs[entry.path] = entry.diff;
+      if (payload !== undefined) changedNotices.push(payload);
+      // Notice lines that only changed their order leave nothing to list.
+      const diff = (terms ? "" : noticeLineDiff(entry.path, before, after)) || entry.diff;
+      if (diff !== undefined) diffs[entry.path] = diff;
     } else if (payload !== undefined) {
-      refreshedNotices[payload] = createHash("sha256").update(Buffer.from(entry.new!, "base64"))
-        .digest("hex");
       notes.push("shipped notice changed outside its notice text: " + entry.path);
     }
   }
@@ -220,7 +241,7 @@ export function archiveFindings(
         + ", which still names " + spell(after));
     }
   }
-  return { reasons, notes, licenceFiles, refreshedNotices, diffs };
+  return { reasons, notes, licenceFiles, refreshedNotices, changedNotices, diffs };
 }
 
 const licenceFileEntry = /^licence file (.+) sha256:[0-9a-f]{64}$/;
@@ -308,11 +329,17 @@ export function signatureFindings(
 /**
  * An update that needs a person, with everything found in one run. A reason is a finding of the rules, which
  * a license decision settles. A blocker is a difference that the updater cannot carry forward at all.
+ * Without a blocker, a maintainer can accept all reasons with a comment on the pull request.
  */
 export class UpdateStoppedError extends Error {
   readonly reasons: readonly string[];
   readonly blockers: readonly string[];
-  constructor(reasons: readonly string[], blockers: readonly string[] = []) {
+  readonly acceptable: StopRecord["acceptable"];
+  constructor(
+    reasons: readonly string[],
+    blockers: readonly string[] = [],
+    acceptable?: StopRecord["acceptable"],
+  ) {
     super(
       "The source update needs a review:\n"
         + [...reasons, ...blockers].map(entry => "- " + entry).join("\n"),
@@ -320,5 +347,6 @@ export class UpdateStoppedError extends Error {
     this.name = "UpdateStoppedError";
     this.reasons = reasons;
     this.blockers = blockers;
+    this.acceptable = acceptable;
   }
 }

@@ -7,7 +7,6 @@
 import { appendFile, glob, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import * as z from "zod";
 import { matchesReleaseSource, parseArtifactManifest } from "../artifact/artifact.ts";
 import { parseReview, reviewFiles } from "../artifact/review.ts";
 import {
@@ -15,15 +14,20 @@ import {
   artifactTargets,
   extensionNames,
 } from "../artifact/runtime-layout.ts";
-import { readOptionalText } from "../files.ts";
 import { repositoryPath, root } from "../paths.ts";
 import { capture } from "../process.ts";
 import { InvalidWindowsReceiptError, matchingReceipt } from "../windows/review-links.ts";
 import { fetchSources, type Source } from "./sources.ts";
 import { revisionFile, revisionPins } from "./git-pins.ts";
 import { archiveUrl, type Upstream } from "./update.ts";
+import { type Acceptance, acceptances, findingsCode } from "./license-acceptance.ts";
 import { inspectUpdateCommit } from "./update-branch.ts";
-import { refreshedReview, type SourceChange, type WindowsReceipts } from "./update-review.ts";
+import {
+  refreshedReview,
+  type SourceChange,
+  type SourceReason,
+  type WindowsReceipts,
+} from "./update-review.ts";
 import {
   type ArchiveComparison,
   archiveFindings,
@@ -33,33 +37,13 @@ import {
 } from "./update-rules.ts";
 import { formatStop, type StopRecord } from "./update-notice.ts";
 
-// Only an assessment already present on the tested base can explain a substantive archive delta.
-// Binding both digests prevents reusing a decision after a tag changes or a release is skipped.
-const assessmentSchema = z.object({
-  id: z.string().min(1),
-  fromSha256: z.hash("sha256"),
-  toSha256: z.hash("sha256"),
-  releaseNotes: z.array(z.url({ protocol: /^https$/ })).min(1),
-  evidence: z.string().trim().min(1),
-});
-type Assessment = z.infer<typeof assessmentSchema>;
-
-const assessmentPath = "binaries/sources/reviewed-updates.json";
-const parseAssessments = (text: string): Assessment[] =>
-  z.array(assessmentSchema).parse(JSON.parse(text));
-
-/** Checks proposed assessments in CI. Only the Git object on the tested base can authorize evidence reuse. */
-export async function readCheckoutAssessments(
-  file = join(root, assessmentPath),
-): Promise<Assessment[]> {
-  const text = await readOptionalText(file);
-  return text === undefined ? [] : parseAssessments(text);
-}
-
-function baseAssessments(base: string): Assessment[] {
-  if (!capture("git", ["ls-tree", "--name-only", base, "--", assessmentPath]).trim()) return [];
-  return parseAssessments(revisionFile(root, base, assessmentPath));
-}
+/** Names both archives of a changed pin in the evidence, with their digests. */
+const archivePair = (
+  { from, fromSha256, to, toSha256 }: Pick<
+    SourceChange,
+    "from" | "fromSha256" | "to" | "toSha256"
+  >,
+): string => `${from} (${fromSha256}) to ${to} (${toSha256})`;
 
 /**
  * Compares both archives of every changed pin. A change that the rules stop comes back with its reasons
@@ -70,7 +54,6 @@ export async function sourceChanges(
   previous: Source[],
   current: Source[],
   cache: string,
-  assessments: readonly Assessment[] = [],
   approved: ReadonlyMap<string, readonly string[]> = new Map(),
 ): Promise<SourceChange[]> {
   if (!isDeepStrictEqual(previous.map(pin => pin.id), current.map(pin => pin.id))) {
@@ -109,41 +92,35 @@ export async function sourceChanges(
       ], { timeout: 900_000, maxBuffer: 256 * 1024 * 1024 }),
     ) as ArchiveComparison;
     const files = comparison.changed;
-    const findings = archiveFindings(old, comparison, approved.get(old.id) ?? []);
-    const pair = old.version + " (" + old.sha256 + ") to " + next.version + " (" + next.sha256
-      + ")";
+    const licenses = approved.get(old.id) ?? [];
+    const findings = archiveFindings(old, comparison, licenses);
+    const versions = {
+      from: old.version,
+      to: next.version,
+      fromSha256: old.sha256,
+      toSha256: next.sha256,
+    };
+    const pair = archivePair(versions);
     let evidence = "Compared pinned source archives " + pair
       + ". All entries match after accounting for extension control versions and byte-identical versioned SQL renames.";
-    let reasons = findings.reasons;
-    if (files.length > 0 && reasons.length === 0) {
+    if (files.length > 0 && findings.reasons.length === 0) {
       // Each target checks its measured evidence before reusing the approved license identifiers.
       evidence = "Compared pinned source archives " + pair + " and found " + files.length
         + (files.length === 1 ? " changed path." : " changed paths.")
         + " No license file is new or has a changed text, every file that ships as a notice keeps its"
         + " notice text, and no changed path names a license that is new there and not approved for"
         + " this source.";
-    } else if (files.length > 0) {
-      const matches = assessments.filter(record =>
-        record.id === old.id && record.fromSha256 === old.sha256 && record.toSha256 === next.sha256
-      );
-      if (matches.length === 1) {
-        const assessment = matches[0]!;
-        evidence = "Source review for " + pair + ": " + assessment.evidence + " Release notes: "
-          + assessment.releaseNotes.join(", ");
-        reasons = [];
-      }
     }
     changes.push({
       id: old.id,
-      from: old.version,
-      to: next.version,
-      fromSha256: old.sha256,
-      toSha256: next.sha256,
+      ...versions,
+      licenses,
       evidence,
-      reasons,
+      reasons: findings.reasons,
       notes: findings.notes,
       licenceFiles: findings.licenceFiles,
       refreshedNotices: findings.refreshedNotices,
+      changedNotices: findings.changedNotices,
       diffs: findings.diffs,
     });
   }
@@ -163,41 +140,100 @@ export type TargetEvidence = {
   tracked: unknown;
 };
 
-/**
- * The review files that the update needs, by target, with what changed without stopping it. Every target is
- * measured before anything is decided: one reason on one target stops all six reviews, and the error then
- * lists the reasons of all sources and targets.
- */
-export function proposeReviews(
+type Measured = {
+  proposals: Map<ArtifactTarget, object>;
+  /** The reasons of all sources and targets, each with the text that a person reads. */
+  reasons: Array<SourceReason & { text: string }>;
+  notes: string[];
+};
+
+/** Measures every target. A difference outside the rules is an error, which lists the reasons as well. */
+function measureTargets(
   targets: readonly TargetEvidence[],
   changes: readonly SourceChange[],
   base: string,
   receipts?: WindowsReceipts,
-): { proposals: Map<ArtifactTarget, object>; notes: string[] } {
-  const reasons = changes.flatMap(change =>
-    change.reasons.map(reason => change.id + " " + change.from + " to " + change.to + ": " + reason)
+): Measured {
+  const reasons: Measured["reasons"] = changes.flatMap(change =>
+    change.reasons.map(reason => ({
+      source: change.id,
+      reason,
+      text: change.id + " " + change.from + " to " + change.to + ": " + reason,
+    }))
   );
+  const stopped: string[] = [];
   const blockers: string[] = [];
   const notes: string[] = [];
   const proposals = new Map<ArtifactTarget, object>();
   for (const { target, previous, draft, manifest, tracked } of targets) {
     try {
       const refreshed = refreshedReview(previous, draft, manifest, changes, base, receipts);
-      reasons.push(...refreshed.reasons.map(reason => target + ": " + reason));
+      reasons.push(...refreshed.reasons.map(({ source, reason }) => ({
+        source,
+        reason,
+        text: target + ": " + source + ": " + reason,
+      })));
       notes.push(...refreshed.notes.map(note => target + ": " + note));
       if (!isDeepStrictEqual(refreshed.file, tracked)) proposals.set(target, refreshed.file);
     } catch (error) {
       // A difference outside the rules needs the manual procedure. It is listed with the other findings.
       if (error instanceof UpdateStoppedError) {
-        reasons.push(...error.reasons.map(reason => target + ": " + reason));
+        stopped.push(...error.reasons.map(reason => target + ": " + reason));
         blockers.push(...error.blockers);
       } else {
         blockers.push((error as Error).message);
       }
     }
   }
-  if (reasons.length + blockers.length > 0) throw new UpdateStoppedError(reasons, blockers);
-  return { proposals, notes };
+  if (blockers.length > 0) {
+    throw new UpdateStoppedError([...reasons.map(({ text }) => text), ...stopped], blockers);
+  }
+  return { proposals, reasons, notes };
+}
+
+/**
+ * The review files that the update needs, by target, with what changed without stopping it. Every target is
+ * measured before anything is decided: one reason on one target stops all six reviews, unless a maintainer
+ * has accepted exactly these findings. The error lists the reasons of all sources and targets.
+ * `readAcceptances` runs only for an update with reasons, after everything has been measured.
+ */
+export function proposeReviews(
+  targets: readonly TargetEvidence[],
+  changes: readonly SourceChange[],
+  base: string,
+  receipts?: WindowsReceipts,
+  readAcceptances: () => ReadonlyMap<string, Acceptance> = () => new Map(),
+): { proposals: Map<ArtifactTarget, object>; notes: string[] } {
+  const found = measureTargets(targets, changes, base, receipts);
+  if (found.reasons.length === 0) return found;
+  const shown = found.reasons.map(({ text }) => text);
+  const affected = changes.filter(change =>
+    found.reasons.some(({ source }) => source === change.id)
+  );
+  const code = findingsCode(affected, shown);
+  const acceptance = readAcceptances().get(code);
+  if (acceptance === undefined) {
+    const licenses = affected.map(change => ({ source: change.id, names: [...change.licenses] }));
+    throw new UpdateStoppedError(shown, [], { code, licenses });
+  }
+  const notes: string[] = [];
+  const reviewed = changes.map((change): SourceChange => {
+    if (!affected.includes(change)) return change;
+    // Several targets usually have the same finding, and the evidence names it once.
+    const findings = [
+      ...new Set(
+        found.reasons.filter(({ source }) => source === change.id).map(({ reason }) => reason),
+      ),
+    ].sort();
+    const evidence = `Source review for ${archivePair(change)}: ${acceptance.by} accepted in `
+      + `${acceptance.url} that the recorded licenses still apply with these changes: `
+      + findings.join("; ") + ".";
+    notes.push(change.id + ": " + evidence);
+    return { ...change, accepted: true, evidence };
+  });
+  // The evidence of an accepted source names the acceptance, so the review files are written once more.
+  const { proposals, notes: measured } = measureTargets(targets, reviewed, base, receipts);
+  return { proposals, notes: [...notes, ...measured] };
 }
 
 export async function buildReviews(
@@ -211,6 +247,7 @@ export async function buildReviews(
   pins: Source[],
   changes: readonly SourceChange[],
   receipts?: WindowsReceipts,
+  readAcceptances?: () => ReadonlyMap<string, Acceptance>,
 ): Promise<Map<string, string>> {
   const targets: TargetEvidence[] = [];
   for (const target of artifactTargets) {
@@ -233,7 +270,7 @@ export async function buildReviews(
       tracked: JSON.parse(revisionFile(repository, head, path)),
     });
   }
-  const { proposals, notes } = proposeReviews(targets, changes, base, receipts);
+  const { proposals, notes } = proposeReviews(targets, changes, base, receipts, readAcceptances);
   // Nothing is written before every target has passed: the finalizer publishes any proposal it finds.
   await mkdir(output, { recursive: true });
   const written = new Map<string, string>();
@@ -242,7 +279,7 @@ export async function buildReviews(
     await writeFile(destination, JSON.stringify(proposal, null, 2) + "\n");
     written.set(repositoryPath(reviewFiles[target]), destination);
   }
-  // Records what the rules accepted for this pair of commits, also when no review file changes.
+  // Records what the rules or a maintainer accepted for this pair of commits, also when no review file changes.
   await writeFile(
     join(output, "decisions.json"),
     JSON.stringify({
@@ -271,6 +308,7 @@ export function stopRecordOf(
   return {
     reasons: [...stop.reasons],
     blockers: [...stop.blockers],
+    acceptable: stop.acceptable,
     diffs: changes.flatMap(change =>
       Object.entries(change.diffs).map(([path, text]) => ({ source: change.id, path, text }))
     ),
@@ -358,7 +396,7 @@ async function prepareBuildReviews(): Promise<void> {
     return parseReview(revisionFile(root, base, path), path, target).review;
   }));
   const changes = await sourceChanges(revisionPins(root, base), pins, join(temp, "source-archives"),
-    baseAssessments(base), approved);
+    approved);
   const args = [
     "run",
     "download",
@@ -381,7 +419,9 @@ async function prepareBuildReviews(): Promise<void> {
   let proposals: Map<string, string>;
   try {
     proposals = await buildReviews({ repository: root, base, head, artifacts, output }, pins,
-      changes, receipts);
+      changes, receipts,
+      () =>
+        acceptances(process.env["GH_REPO"]!, process.env["PR_NUMBER"]!, process.env["PR_AUTHOR"]!));
     if (receiptError) throw receiptError;
   } catch (error) {
     if (!(error instanceof UpdateStoppedError)) throw error;
@@ -394,8 +434,10 @@ async function prepareBuildReviews(): Promise<void> {
     if (summary) await appendFile(summary, report + "\n");
     console.error(report);
     // The finalizer tells the maintainer on the pull request. No proposal is written on this path.
+    const attempt = process.env["GITHUB_RUN_ATTEMPT"];
     await writeFile(join(output, "decisions.json"),
-      JSON.stringify({ base, head, stopped: stopRecordOf(stop, changes) }, null, 2) + "\n");
+      JSON.stringify({ base, head, attempt, stopped: stopRecordOf(stop, changes) }, null, 2)
+        + "\n");
     await appendFile(process.env["GITHUB_OUTPUT"]!, "stopped=true\n");
     process.exitCode = 1;
     return;

@@ -235,7 +235,7 @@ export function formatUpdateSummary(version: string, changes: readonly PinChange
     "Its job summary lists reopened license reviews and up to 20 notice signature changes per component.",
     "For the bot's PR into main, the updater publishes supported review changes and merges after a successful native Build.",
     "If source evidence is missing, the comparison job lists the affected pins and paths.",
-    "See the source assessment and manual review procedures in docs/maintaining.md and CONTRIBUTING.md.",
+    "If a license changed, the updater comments on this PR and says how a maintainer can accept the change.",
   ].join("\n") + "\n";
 }
 

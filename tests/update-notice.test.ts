@@ -11,11 +11,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { artifactTargets } from "../binaries/artifact/runtime-layout.ts";
 import * as processTools from "../binaries/process.ts";
 import { finish } from "../binaries/sources/finish-update.ts";
+import { noticeMarker, shownFindings } from "../binaries/sources/license-acceptance.ts";
 import {
   formatFailedBuild,
   formatNotice,
   formatStop,
-  noticeMarker,
 } from "../binaries/sources/update-notice.ts";
 import { temporaryDirectories } from "./temporary-directories.ts";
 
@@ -34,6 +34,10 @@ it("shows upstream text only in preformatted blocks and leaves out text diffs th
   const stop = {
     reasons: ["hypopg 1.0 to 1.1: new copyright holder: @someone ``` [x](https://example.com)"],
     blockers: [],
+    acceptable: {
+      code: "0123456789abcdef",
+      licenses: [{ source: "hypopg", names: ["MIT", "PostgreSQL"] }],
+    },
     diffs: [
       { source: "hypopg", path: "COPYING", text: "-old\n+```` @maintainer new" },
       { source: "lz4", path: "LICENSE", text: "+" + "x".repeat(5000) },
@@ -41,13 +45,17 @@ it("shows upstream text only in preformatted blocks and leaves out text diffs th
   };
   const text = formatStop(stop);
   expect(text).toContain("### Action needed by a maintainer");
-  expect(text).toContain("record an assessment");
+  // GitHub offers to copy a code block, so the comment to post stands in one of its own.
+  expect(text).toContain("\n  ```\n  /accept-licenses\n  ```\n");
+  // The maintainer decides whether these licenses still apply.
+  expect(text).toContain("\n  - hypopg: `MIT`, `PostgreSQL`\n");
   expect(text).toContain("<pre>" + stop.reasons[0] + "</pre>");
   expect(text).toContain("<pre>COPYING\n-old\n+```` @maintainer new</pre>");
   expect(text).toContain("<summary>lz4: text change</summary>");
   // Nothing outside a preformatted block comes from upstream, and upstream text cannot close one.
   expect(outsidePreformatted(text)).not.toMatch(/@someone|@maintainer|example\.com|COPYING/);
-  expect(formatStop({ reasons: ["a </pre> & <b>"], blockers: [], diffs: [] }))
+  const none = { reasons: [], blockers: [], diffs: [] };
+  expect(formatStop({ ...none, reasons: ["a </pre> & <b>"] }))
     .toContain("<pre>a &lt;/pre&gt; &amp; &lt;b&gt;</pre>");
 
   const short = formatStop(stop, text.length - 100);
@@ -58,19 +66,19 @@ it("shows upstream text only in preformatted blocks and leaves out text diffs th
   // GitHub ends a code fence at 255 backticks whatever its opening length, so such a line in upstream text
   // would close a fence and let the rest take effect. A preformatted block ends only at its closing tag.
   const backticks = formatStop({
-    reasons: [],
-    blockers: [],
+    ...none,
     diffs: [{ source: "hypopg", path: "README", text: "`".repeat(300) + "\n@maintainer" }],
   });
   expect(outsidePreformatted(backticks)).not.toMatch(/`{255}|@maintainer/);
   // The limit holds for the text as it is shown, whatever upstream text it contains.
-  const long = { reasons: ["`".repeat(20_000)], blockers: ["<".repeat(20_000)], diffs: [] };
+  const long = { ...none, reasons: ["`".repeat(20_000)], blockers: ["<".repeat(20_000)] };
   expect(formatStop(long, 60_000).length).toBeLessThanOrEqual(60_000);
 
-  // A difference outside the rules cannot be accepted by an assessment.
-  const blocked = formatStop({ reasons: [], blockers: ["unexplained payload file"], diffs: [] });
+  // A difference outside the rules cannot be accepted by a comment.
+  const blocked = formatStop({ ...none, blockers: ["unexplained payload file"] });
   expect(blocked).toContain("<pre>unexplained payload file</pre>");
-  expect(blocked).not.toContain("record an assessment");
+  expect(blocked).not.toContain("/accept-license");
+  expect(blocked).toContain("**Accept the changes:** complete the review files");
 });
 
 it("starts the comment with its marker and ends it with the link to the Build", () => {
@@ -80,6 +88,13 @@ it("starts the comment with its marker and ends it with the link to the Build", 
   expect(text.split("\n")[0]).toBe(marker);
   expect(text).toContain("- [Build (linux-x64-musl)](https://job)");
   expect(text.trimEnd().split("\n").at(-1)).toBe("Build: https://run");
+  // Only the marker says which findings the comment shows. Upstream text further down cannot.
+  expect(shownFindings(text)).toBeUndefined();
+  const findings = noticeMarker("12", "2", "0123456789abcdef");
+  expect(shownFindings(formatNotice({ marker: findings, body, runUrl: "" }))).toBe(
+    "0123456789abcdef",
+  );
+  expect(shownFindings(formatNotice({ marker, body: findings, runUrl: "" }))).toBeUndefined();
 });
 
 type Job = {
@@ -237,9 +252,14 @@ it("puts the findings of a stopped update into the comment", async () => {
   compare.steps = [{ name: "Prepare: source update reviews", conclusion: "failure" }];
   state.stopped = {
     head,
+    attempt: "2",
     stopped: {
       reasons: ["lz4 1.10.0 to 1.11.0: license file text changed: LICENSE"],
       blockers: [],
+      acceptable: {
+        code: "0123456789abcdef",
+        licenses: [{ source: "lz4", names: ["BSD-2-Clause"] }],
+      },
       diffs: [],
     },
   };
@@ -247,6 +267,8 @@ it("puts the findings of a stopped update into the comment", async () => {
   let text = await notice();
   expect(text).toContain("review this source update");
   expect(text).toContain("<pre>lz4 1.10.0 to 1.11.0: license file text changed: LICENSE</pre>");
+  expect(text).toContain("\n  /accept-licenses\n");
+  expect(shownFindings(text)).toBe("0123456789abcdef");
   expect(text).not.toContain("did not pass");
 
   // Another failed job is named as well.
@@ -255,12 +277,17 @@ it("puts the findings of a stopped update into the comment", async () => {
   text = await notice();
   expect(text).toContain("These jobs did not pass either:\n\n- [Build (windows-x64)]");
 
-  // A record of another head is not this Build's, so the comment only points to the failed job.
-  state.stopped = { ...state.stopped, head: "d".repeat(40) };
-  await run("prepare");
-  text = await notice();
-  expect(text).not.toContain("license file text changed");
-  expect(text).toContain("- [Compare targets](");
+  // A record of another head is not this Build's. Nor is one of an earlier attempt: its findings can be accepted
+  // meanwhile, and this attempt failed for another reason. So the comment only points to the failed job.
+  const record = state.stopped;
+  for (const other of [{ head: "d".repeat(40) }, { attempt: "1" }]) {
+    state.stopped = { ...record, ...other };
+    await run("prepare");
+    text = await notice();
+    expect(text).not.toContain("license file text changed");
+    expect(shownFindings(text)).toBeUndefined();
+    expect(text).toContain("- [Compare targets](");
+  }
 
   // A green Build needs no comment.
   vi.stubEnv("RUN_CONCLUSION", "success");

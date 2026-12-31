@@ -18,17 +18,25 @@ export type SourceChange = {
   to: string;
   fromSha256: string;
   toSha256: string;
+  /** The licenses that every target's review lists for the source, sorted. An accepted update keeps them. */
+  licenses: readonly string[];
   evidence: string;
   /** Why the archives alone already stop the update. */
   reasons: string[];
   notes: string[];
   /** Source paths whose license text is new or changed. */
   licenceFiles: string[];
-  /** Payload notices whose bytes changed while their notice text did not, with the SHA-256 of the new bytes. */
+  /** Payload notices whose bytes changed, with the SHA-256 of the new bytes. */
   refreshedNotices: Record<string, string>;
+  /** The payload notices among them whose changed text is a reason. */
+  changedNotices: string[];
   /** The text diff of each changed license file or shipped notice that is a reason, by source path. */
   diffs: Record<string, string>;
+  /** A maintainer accepted the reasons, and `evidence` names them. */
+  accepted?: boolean;
 };
+/** A finding of the rules in the built tree of an updated source. */
+export type SourceReason = { source: string; reason: string };
 type Tracked = ReturnType<typeof parseReview>;
 
 /** Both receipts have to match the classified member digests in the corresponding reviews. */
@@ -47,8 +55,8 @@ export function refreshedReview(
   changes: readonly SourceChange[],
   baseCommit: string,
   receipts?: WindowsReceipts,
-): { file: Tracked["file"]; reasons: string[]; notes: string[] } {
-  const reasons: string[] = [];
+): { file: Tracked["file"]; reasons: SourceReason[]; notes: string[] } {
+  const reasons: SourceReason[] = [];
   const notes: string[] = [];
   try {
     return {
@@ -59,7 +67,9 @@ export function refreshedReview(
     };
   } catch (error) {
     if (reasons.length === 0) throw error;
-    throw new UpdateStoppedError(reasons, [(error as Error).message]);
+    throw new UpdateStoppedError(reasons.map(({ source, reason }) => source + ": " + reason), [
+      (error as Error).message,
+    ]);
   }
 }
 
@@ -69,7 +79,7 @@ function measuredReview(
   manifest: ArtifactManifest,
   changes: readonly SourceChange[],
   baseCommit: string,
-  { reasons, notes }: { reasons: string[]; notes: string[] },
+  { reasons, notes }: { reasons: SourceReason[]; notes: string[] },
   receipts?: WindowsReceipts,
 ): Tracked["file"] {
   // Another component can cite an updated source's notice, as an extension cites PostgreSQL's license.
@@ -128,8 +138,8 @@ function measuredReview(
     const renamed = [...replacements].filter(([path]) => previous.files.includes(path));
     for (const [, path] of renamed) if (!component.files.includes(path)) component.files.push(path);
     const delta = componentDifference(previous, component);
-    // A notice may change its bytes only where the archive comparison found its notice text unchanged.
-    // The payload must hold exactly the bytes that the comparison read, not any new bytes at that path.
+    // A notice may change its bytes only where the archive comparison read the new ones: it found the notice
+    // text unchanged, or the change is one of its reasons. The payload must hold exactly those bytes.
     // A notice that no longer ships has no hash and is never accepted this way.
     // The reviewed hash needs no check against the old source file: validation bound it to the payload of
     // the base build, and an updater commit cannot change how a build produces its notices.
@@ -140,9 +150,7 @@ function measuredReview(
     );
     const signaturesChanged = delta.signaturesAdded.length > 0 || delta.signaturesGone.length > 0;
     // Only an updated source may differ in its signatures; any other component keeps the strict comparison.
-    // A source that its archive comparison already stops has reasons that name the changed notice.
-    if ((notices.length > 0 && !(source && source.reasons.length > 0))
-      || (signaturesChanged && !source)
+    if (notices.length > 0 || (signaturesChanged && !source)
       || !isDeepStrictEqual(previous.licenses.toSorted(), component.licenses.toSorted()))
     {
       throw new Error(target + ": licenses or notices changed for " + component.id);
@@ -151,7 +159,7 @@ function measuredReview(
       ? signatureFindings(previous.noticeSignatures ?? [], component.noticeSignatures ?? [],
         source!.licenceFiles)
       : { reasons: [], notes: [] };
-    reasons.push(...signatures.reasons.map(reason => component.id + ": " + reason));
+    reasons.push(...signatures.reasons.map(reason => ({ source: component.id, reason })));
     notes.push(...signatures.notes.map(note => component.id + ": " + note));
     const owned = manifest.extensions.filter(ext => ext.sourceId === source?.id);
     const ownsSql = (path: string, mustShip: boolean): boolean => owned.some(ext => {
@@ -176,21 +184,35 @@ function measuredReview(
     {
       throw new Error(target + ": " + delta.toolchain + " for " + component.id);
     }
-    const changed = source || delta.filesAdded.length > 0 || delta.filesRemoved.length > 0
-      || delta.toolchain;
+    // Accepted sources with a changed notice text that this component cites as well. Its own review has to record the
+    // acceptance, also when nothing else of it changed: its previous evidence describes the old notice. A notice that
+    // changed only its year needed no decision, whatever else of its source somebody accepted.
+    const shared = changes.filter(change =>
+      change.accepted && change !== source
+      && delta.noticesChanged.some(notice => change.changedNotices.includes(notice))
+    );
+    const changed = source || shared.length > 0 || delta.filesAdded.length > 0
+      || delta.filesRemoved.length > 0 || delta.toolchain;
+    const unchangedSignatures =
+      "the source notice signatures add no copyright holder and no license file.";
+    let comparison = "Shipped notices and source notice signatures match.";
+    if (source?.accepted) {
+      comparison =
+        (shared.length > 0 ? "The acceptances below cover" : "The acceptance below covers")
+        + " what changed in its licenses and notices.";
+    } else if (shared.length > 0) {
+      comparison = "The acceptance below covers the changed notice that it shares with "
+        + shared.map(change => change.id).join(" and ")
+        + ". The text of every other shipped notice matches, and " + unchangedSignatures;
+    } else if (signaturesChanged || delta.noticesChanged.length > 0) {
+      comparison = "The notice text of every shipped notice matches, and " + unchangedSignatures;
+    }
     component.evidence = changed
       ? [
         "Continues the " + component.id + " review for " + target + " at " + baseCommit + ". "
-        + (signaturesChanged || delta.noticesChanged.length > 0
-          ? "The notice text of every shipped notice matches, and the source notice signatures add no"
-            + " copyright holder and "
-            // Only a recorded source review lets a change of license files reach this point.
-            + (source && source.licenceFiles.length > 0
-              ? "only the license file changes that the source review below covers: "
-                + source.licenceFiles.join(", ") + "."
-              : "no license file.")
-          : "Shipped notices and source notice signatures match."),
+        + comparison,
         ...source ? [source.evidence] : [],
+        ...shared.map(change => change.evidence),
         ...renamed.map(([from, to]) => "Retained file credit from " + from + " on " + to + "."),
         ...delta.toolchain
           ? [

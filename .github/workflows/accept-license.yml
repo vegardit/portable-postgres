@@ -1,0 +1,53 @@
+# SPDX-FileCopyrightText: © Vegard IT GmbH (https://vegardit.com)
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-ArtifactOfProjectHomePage: https://github.com/vegardit/portable-postgres
+#
+# Continues a source update that stopped for a license change, after a maintainer has accepted the change in a comment
+# on its pull request. The Build reads the comment itself. This workflow only repeats the Build's failed jobs.
+#
+# https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
+name: Accept licenses
+
+on: # https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows
+  # Runs the default branch's version of this file, also for a pull request.
+  issue_comment:
+    types: [created, edited] # a corrected comment counts as well
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  actions: write # to repeat the jobs
+  contents: read
+  pull-requests: read
+
+jobs:
+  ###########################################################
+  accept:
+    ###########################################################
+    name: Repeat the stopped Build
+    if: github.event.issue.pull_request && startsWith(github.event.comment.body, '/accept-license')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Git Checkout
+        # https://github.com/actions/checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Install: Node.js"
+        # https://github.com/actions/setup-node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+
+      - name: "Rerun: stopped Build"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          COMMENT_AUTHOR: ${{ github.event.comment.user.login }}
+        run: node binaries/sources/license-acceptance.ts

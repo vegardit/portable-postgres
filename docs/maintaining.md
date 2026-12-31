@@ -10,6 +10,7 @@ For setup, platform build commands and preparing a pull request, see [Contributi
   - [Decide whether to accept the evidence](#decide-whether-to-accept-the-evidence)
 - [Operating the source updater](#operating-the-source-updater)
   - [Reviewing an update from the bot](#reviewing-an-update-from-the-bot)
+  - [Accepting license changes with a comment](#accepting-license-changes-with-a-comment)
 - [Releasing](#releasing)
   - [Publishing a release](#publishing-a-release)
   - [Version numbers](#version-numbers)
@@ -200,19 +201,8 @@ Findings that need a license decision are listed separately from differences tha
 such as an unexplained payload file.
 Such a difference ends the check of its target, so that target can have further findings after it is resolved.
 No review file is proposed then, and the pull request stays open.
-Review and complete the pull request directly, as a contributor would.
-
-To accept the reasons of one archive comparison instead, record an assessment in the optional JSON array
-`binaries/sources/reviewed-updates.json` on the base branch.
-An assessment covers the license files, shipped notices and license names of that archive pair, but not a new copyright holder
-and not a shipped notice whose hash changed.
-Each record needs the source `id`, the exact `fromSha256` and `toSha256`, a `releaseNotes` array of HTTPS links
-covering the release interval, and an `evidence` string explaining which changes ship and why their licenses and attributions still apply.
-`pnpm check` validates the proposed assessment file on its own pull request.
-The bot reads the assessment from the revision of `main` used by the Build.
-After merging the assessment, dispatch **Update Sources** on `main` or wait for its Monday run.
-This refreshes the bot branch on the assessed base.
-Rerunning the earlier Build uses its original commit.
+If all findings need only a license decision, a maintainer can [accept them with a comment](#accepting-license-changes-with-a-comment).
+Otherwise review and complete the pull request directly, as a contributor would.
 
 The target reviews retain all contributors' file credits, including credits on renamed versioned libraries.
 When Windows linker inputs change, Build checks the current receipt against the payload and compares it with the receipt
@@ -235,6 +225,28 @@ The Windows toolchain has its own manually maintained pins.
 
 Check the [packaging revision](../CONTRIBUTING.md#archive-names-and-revisions) and investigate any reopened components before merging.
 See [Updating pinned sources](../CONTRIBUTING.md#updating-pinned-sources) for the local command and how to resolve build failures.
+
+### Accepting license changes with a comment
+
+When an update stops only for license decisions, the bot's comment lists them, and a maintainer can accept all of them at once.
+
+1. **Check the listed changes.** The comment also names the licenses that every review file keeps for each source.
+   Accept only if these still apply. If a license itself changes, complete the review files by hand.
+2. **Post this comment on the pull request:**
+
+   ```text
+   /accept-licenses
+   ```
+
+   It counts only from a person with write access. A remark can follow on the lines below, but not on the same line.
+3. **Leave the rest to the updater.** [Accept licenses](../.github/workflows/accept-license.yml) repeats the failed jobs of the Build,
+   which completes the review files. The updater publishes them, and merges the update when the next full Build passes.
+   The review files record who accepted which changes, with a link to the comment.
+
+Your comment accepts what the bot's last comment before it shows: the archives, these licenses and every listed change.
+If one of them changes later, your acceptance ends, and the bot comments again.
+Otherwise it stays valid, also when the updater rebuilds the pull request on a newer `main`.
+To withdraw it before the merge, delete the comment and close the pull request.
 
 ## Releasing
 

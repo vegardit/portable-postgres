@@ -13,13 +13,13 @@ import { readOptionalText } from "../files.ts";
 import { repositoryPath, root } from "../paths.ts";
 import { capture } from "../process.ts";
 import { releaseAt, revisionPins } from "./git-pins.ts";
+import { noticeMarker } from "./license-acceptance.ts";
 import { formatUpdateSummary, pinChanges } from "./update.ts";
 import {
   type FailedJob,
   formatFailedBuild,
   formatNotice,
   formatStop,
-  noticeMarker,
   type StopRecord,
   stopRecord,
 } from "./update-notice.ts";
@@ -122,7 +122,11 @@ const prepareReviewsStep = "Prepare: source update reviews";
 const noticeFile = "source-update-notice.md";
 // GitHub refuses a comment over 65,536 characters; the rest of the comment is short.
 const noticeLimit = 60_000;
-const stoppedDecisions = z.object({ head: z.string(), stopped: stopRecord });
+const stoppedDecisions = z.object({
+  head: z.string(),
+  attempt: z.string(),
+  stopped: stopRecord,
+});
 
 /**
  * Writes the comment for a failed Build of the updater's pull request. GitHub notifies nobody of a failed
@@ -156,7 +160,9 @@ async function prepareNotice(
       const record = stoppedDecisions.parse(
         JSON.parse(await readFile(join(output, "decisions.json"), "utf8")),
       );
-      if (record.head === head) stop = record.stopped;
+      // GitHub keeps the record of an earlier attempt when this one recorded nothing. Its findings can be accepted
+      // by now, so it does not say why this attempt failed.
+      if (record.head === head && record.attempt === attempt) stop = record.stopped;
     } catch (error) {
       // Then the step failed for another reason, and the comment points to its job like any failure.
       console.log("The Build recorded no stopped update: " + (error as Error).message);
@@ -178,7 +184,7 @@ async function prepareNotice(
     body = formatFailedBuild((others.length > 0 ? others : failed).map(link));
   }
   await writeFile(join(temp, noticeFile),
-    formatNotice({ marker: noticeMarker(runId, attempt), body, runUrl }));
+    formatNotice({ marker: noticeMarker(runId, attempt, stop?.acceptable?.code), body, runUrl }));
   await appendFile(process.env["GITHUB_OUTPUT"]!, "notice=true\n");
 }
 

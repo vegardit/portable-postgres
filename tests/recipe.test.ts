@@ -122,6 +122,7 @@ it("the native SQL proofs create and count every extension", async () => {
 
 it.each([
   ...[
+    "accept-license",
     "build",
     "docs",
     "merge-source-updates",

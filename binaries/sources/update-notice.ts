@@ -9,6 +9,7 @@
  * comment reaches whoever watches the repository.
  */
 import * as z from "zod";
+import { acceptCommand } from "./license-acceptance.ts";
 
 /** Why the Build stopped, as the comparison job records it for the finalizer. */
 export const stopRecord = z.object({
@@ -16,6 +17,12 @@ export const stopRecord = z.object({
   reasons: z.array(z.string()),
   /** Differences that the updater cannot carry forward at all. */
   blockers: z.array(z.string()),
+  /** Only without a blocker: a maintainer can accept the reasons, which the code stands for. */
+  acceptable: z.object({
+    code: z.string().regex(/^[0-9a-f]{16}$/),
+    /** The licenses that the review files keep, for each source with a reason. */
+    licenses: z.array(z.object({ source: z.string(), names: z.array(z.string()) })),
+  }).optional(),
   /** The text diff of each changed license text, by source and path. */
   diffs: z.array(z.object({ source: z.string(), path: z.string(), text: z.string() })),
 });
@@ -49,16 +56,26 @@ export function formatStop(stop: StopRecord, limit = 900_000): string {
     "The updater could not carry the license review forward, so it proposed no review files."
     + " Nobody else has to act, and the pull request stays open until a maintainer does one of these:",
     "",
-    "- **Accept the changes:** complete the review files on this pull request, as described under"
-    + ' "Updating license and host evidence in your PR" in `CONTRIBUTING.md`.',
-    // An assessment accepts findings of the rules, not a difference outside them.
-    ...stop.reasons.length > 0
+    // This part holds only our own source IDs and reviewed license names, and no upstream text.
+    ...stop.acceptable
       ? [
-        "- **Accept a license change of one archive for the updater:** record an assessment."
-        + " It covers only some findings, for example not a new copyright holder; see"
-        + ' "Reviewing an update from the bot" in `docs/maintaining.md`.',
+        "- **Accept the changes:** post the comment below on this pull request. It accepts all changes listed here."
+        + " The updater then completes the review files, and merges the update when its next Build passes.",
+        "  Every review file keeps these licenses, so accept only changes after which they still apply:",
+        "",
+        ...stop.acceptable.licenses.map(({ source, names }) =>
+          "  - " + source + ": " + names.map(name => "`" + name + "`").join(", ")
+        ),
+        "",
+        "  ```",
+        "  " + acceptCommand,
+        "  ```",
+        "",
       ]
       : [],
+    "- **" + (stop.acceptable ? "Change the listed licenses" : "Accept the changes")
+    + ":** complete the review files on this pull request, as described under"
+    + ' "Updating license and host evidence in your PR" in `CONTRIBUTING.md`.',
     "- **Reject the update:** close the pull request.",
     "",
   ];
@@ -106,11 +123,6 @@ export function formatFailedBuild(jobs: readonly FailedJob[]): string {
     + " it rebuilds this pull request on the new `main`.",
     "",
   ].join("\n");
-}
-
-/** Marks the comment of one Build attempt, so that a rerun of the finalizer does not post it twice. */
-export function noticeMarker(runId: string, attempt: string): string {
-  return "<!-- source-updater-notice run=" + runId + " attempt=" + attempt + " -->";
 }
 
 /** The whole comment: what happened and the link to the Build. */
