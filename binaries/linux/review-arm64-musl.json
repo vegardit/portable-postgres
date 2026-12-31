@@ -2669,10 +2669,11 @@
         "noticeSha256": {
           "notices/musl-startup.txt": "b870108ec5e7790e9f9919064f1b9421d62d5f9b0e6c230c6adf7ea2da62e97b"
         },
-        "toolchain": "musl-dev-1.2.6-r3",
+        "toolchain": "musl-dev-1.2.6-r5",
         "evidence": [
           "Continues the musl-startup review for linux-arm64-musl at edbf601f78d810c3a9f09a06692fee836e6cdc37. Shipped notices and source notice signatures match.",
-          "Retained file credit from lib/timescaledb-2.32.1.so on lib/timescaledb-2.32.2.so."
+          "Retained file credit from lib/timescaledb-2.32.1.so on lib/timescaledb-2.32.2.so.",
+          "Alpine rebuilt musl 1.2.6 as r5 with fixes for CVE-2026-107891 and OVE-20261229-0001. The patches change only src/regex/regcomp.c, src/network/netlink.c and src/network/netlink.h, none of which is part of Scrt1.o, crti.o or crtn.o. Shipped notices, files and licenses match the review of musl-dev-1.2.6-r3."
         ]
       },
       {
