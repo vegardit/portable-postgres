@@ -36,6 +36,11 @@ The check reports on every pull request and runs the full native matrix for merg
 It also requires the Node.js wrapper's tests against the released archives,
 for a pull request that changes the wrapper or its inputs and for every merge group.
 
+- **Jobs without a runner.** GitHub cancels a job that got no runner within 15 minutes, which is common for macOS.
+  Such a job has no log. The [Rerun lost jobs workflow](../.github/workflows/rerun-lost-jobs.yml) repeats it,
+  up to the run's tenth attempt, unless another job failed for a reason of its own.
+  For the source updater's pull request, [Merge source updates](../.github/workflows/merge-source-updates.yml) does the same.
+  After that, choose **Re-run failed jobs** later.
 - **Target tests.** The jobs test the extracted archives on their target platforms.
   They restore gzip and LZ4 dumps and use the bundled `pg_verifybackup` to check compressed base backups against their manifests.
 - **Release validation.** Each job uploads its candidate and review evidence before running release validation.
@@ -94,7 +99,8 @@ A pending review alone never fails a Build of the bot's pull request into `main`
 For another base branch it fails as for any other change, and the maintainer who started the run updates the review files.
 When an update stops, the failing step says who has to act and how.
 GitHub notifies nobody of a failed Build that the App started, so the finalizer also comments on the pull request,
-once per Build attempt. Watch the repository with **All Activity** to receive these comments;
+once per Build attempt. It does not comment while [jobs without a runner](#check-the-native-build) are still being repeated.
+Watch the repository with **All Activity** to receive these comments;
 the default, **Participating and @mentions**, does not report them.
 The comment names the jobs that did not pass, or, for a stopped license review, lists its findings.
 Once the native Build passes, the App rechecks the live PR and pushes the tested head commit to `main`.
@@ -255,8 +261,17 @@ To try a new version before you release it, change its line on a branch other th
 A dry run makes the same checks as a release, creates no tag, and its last job shows what it would publish on npm.
 A pending license or host review fails it, as it fails a release.
 
-To take back a release that is not published yet, first cancel its run if it is still going, because a new push does not stop it.
-Then set the version back to the last released one and push. This releases nothing.
+To take back a release that is not published yet:
+
+1. Cancel its run. If the run has just failed because [GitHub had no runner](#check-the-native-build), its next attempt
+   starts shortly, with the old commit. Wait for it and cancel that one.
+2. Set the version back to the last released one and push. This releases nothing.
+
+If you forget the first step, the run still asks `main` for the version directly before it publishes, and stops if it changed.
+A change in the last moment can come too late for that.
+If you still want the other product of the same push, start the workflow by hand from `main`, choose that product,
+and turn `dry-run` off.
+Before you request the same version again, cancel the old run in any case: it cannot tell the two requests apart.
 
 A published release is immutable. To publish a correction, release the next packaging revision.
 
@@ -296,10 +311,12 @@ so that you can tell a development build from the release.
 
 ### After a failed release
 
+- **If GitHub had no runner for a job,** wait. The [job is repeated](#check-the-native-build), and the release then continues by itself.
 - **If it failed by accident,** for example because a download was interrupted, choose **Re-run failed jobs**.
   This works for 14 days, because GitHub keeps the tested packages that long. What is published already stays as it is.
-- **If something has to be fixed before the release is on GitHub,** push the fix to `main`.
-  Then start the Release workflow by hand from `main`, choose what is missing, and turn `dry-run` off. The version stays the same.
+- **If something has to be fixed before the release is on GitHub,** cancel the run if it is still going or being repeated,
+  because it would publish the old commit. Then push the fix to `main`,
+  start the Release workflow by hand from `main`, choose what is missing, and turn `dry-run` off. The version stays the same.
 - **If the workflow itself has to be fixed after something is published,** release the next version,
   because a repeated run uses the old workflow.
 
@@ -350,12 +367,14 @@ so a dry run's release assets and npm package tests run only on GitHub.
    contains its changes, too.
    Finally, it uploads the assets to a draft GitHub release.
 3. **Sign and publish.** A second job attests the provenance of the files in `SHA256SUMS`.
-   It looks for a newer release once more, because you can repeat this job alone, and then publishes the draft.
+   It looks for a newer release once more, because you can repeat this job alone, and checks that `main` still asks for
+   this version. Then it publishes the draft.
    Until then, nothing is public.
 4. **Prepare the next version.** A job of its own raises the packaging revision on `main`,
    unless the source updater has moved on to another version already.
 5. **Publish to npm.** Another job publishes the [npm packages](#npm-packages) that the run has tested.
-   For the Node.js wrapper, its tag, its GitHub release and the next version follow after that.
+   It publishes the Node.js wrapper only if `main` still asks for that version.
+   The wrapper's tag, its GitHub release and the next version follow after that.
 
 ### <a name="npm-packages"></a>npm packages
 

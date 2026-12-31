@@ -1,0 +1,62 @@
+# SPDX-FileCopyrightText: © Vegard IT GmbH (https://vegardit.com)
+# SPDX-FileContributor: Sebastian Thomschke
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-ArtifactOfProjectHomePage: https://github.com/vegardit/portable-postgres
+#
+# Repeats the jobs of a failed run for which GitHub had no runner. It leaves a run alone in which anything else failed.
+#
+# https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
+name: Rerun lost jobs
+
+on: # https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows
+  # Also runs after an attempt that this workflow has started.
+  workflow_run:
+    workflows: [Build, Release, Wrapper]
+    types: [completed]
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  actions: write # to repeat the jobs
+  checks: read # a job without a runner has no log, only an annotation
+  contents: read
+
+jobs:
+  ###########################################################
+  rerun:
+    ###########################################################
+    name: Rerun jobs without a runner
+    # A failed check has already removed the pull request from the merge queue, so repeating it there helps nobody.
+    # "Merge source updates" repeats the Build of the updater's pull request itself, because it comments there if nothing
+    # is repeated.
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.event != 'merge_group' &&
+      !(github.event.workflow_run.name == 'Build' && github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_branch == 'dependencies/sources' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      # The default branch's code, also for a pull request, whose own code must not run with these permissions.
+      - name: Git Checkout
+        # https://github.com/actions/checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Install: Node.js"
+        # https://github.com/actions/setup-node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+
+      - name: "Rerun: jobs without a runner"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: node binaries/lost-jobs.ts

@@ -12,7 +12,8 @@ on:
     branches: [dependencies/sources]
 
 permissions:
-  actions: read
+  actions: write # to repeat jobs that got no runner
+  checks: read # such a job has no log, only an annotation
   contents: read
   pull-requests: read
 
@@ -43,7 +44,19 @@ jobs:
 
       - uses: ./.github/actions/setup-updater
 
+      # "Rerun lost jobs" leaves this Build out, so that nothing is repeated twice.
+      - name: Repeat jobs that got no runner
+        if: github.event.workflow_run.conclusion == 'failure'
+        id: rerun
+        # Without an answer from GitHub, nothing is repeated, and the comment below tells the maintainers.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node binaries/lost-jobs.ts
+
       - name: Check the native Build and its proposed review files
+        # The next attempt starts this workflow again.
+        if: steps.rerun.outputs.started != 'true'
         id: review
         env:
           GH_TOKEN: ${{ github.token }}

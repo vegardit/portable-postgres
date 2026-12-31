@@ -207,12 +207,16 @@ it("publishes the binaries package last, and nothing again in a second run", asy
   const output = await packages();
   const planned = await publish(output);
   expect(planned.text).toContain(`Would publish ${binaries}@${version} as latest.`);
+  const early = await publish(output, "--verify-only");
+  expect(early.code).toBe(1);
+  expect(early.text).toContain(`npm does not have ${platforms[0]}@${version}, `);
   expect(published).toEqual([]);
   const first = await publish(output, "--publish");
   expect(first).toMatchObject({ code: 0 });
   expect(published).toEqual([...platforms, binaries].map(name => `${name}@${version} latest`));
   const second = await publish(output, "--publish");
   expect(second.text).toContain("Nothing is left to do.");
+  await expect(publish(output, "--verify-only")).resolves.toMatchObject({ code: 0 });
   expect(published).toHaveLength(7);
 }, timeLimit);
 

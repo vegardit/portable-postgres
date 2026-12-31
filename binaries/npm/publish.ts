@@ -10,8 +10,8 @@
  * packages, so that nobody can install it while one of them is missing. It leaves alone what npm has already, so a run
  * that stopped halfway is finished by running it again.
  *
- * Usage: node binaries/npm/publish.ts <output directory of pack.ts> <package> [--publish]
- * Without `--publish`, it only says what it would do.
+ * Usage: node binaries/npm/publish.ts <output directory of pack.ts> <package> [--publish | --verify-only]
+ * Without an option, it only says what it would do. With `--verify-only`, it fails if npm does not have everything yet.
  *
  * It needs no installed dependencies: the job that may publish then runs no code of others but npm itself.
  */
@@ -179,9 +179,9 @@ async function untilListed(packed: Candidate): Promise<void> {
 
 if (import.meta.main) {
   const [packages, name, flag] = process.argv.slice(2);
-  if (!packages || !name || (flag !== undefined && flag !== "--publish")) {
+  if (!packages || !name || ![undefined, "--publish", "--verify-only"].includes(flag)) {
     throw new Error(
-      "Usage: node binaries/npm/publish.ts <output directory of pack.ts> <package> [--publish]",
+      "Usage: node binaries/npm/publish.ts <output directory of pack.ts> <package> [--publish | --verify-only]",
     );
   }
   const directory = resolve(packages);
@@ -219,7 +219,13 @@ if (import.meta.main) {
       console.log(`npm has ${label(packed)} already, with the same content.`);
     }
   }
-  if (missing.length === 0) console.log("Nothing is left to do.");
+  if (missing.length === 0) {
+    console.log("Nothing is left to do.");
+  } else if (flag === "--verify-only") {
+    throw new Error(
+      `npm does not have ${missing.map(label).join(", ")}, and --verify-only publishes nothing.`,
+    );
+  }
   for (const packed of missing) {
     const tag = distTag(packed.manifest, Object.keys(listings.get(packed)?.versions ?? {}));
     if (flag !== "--publish") {

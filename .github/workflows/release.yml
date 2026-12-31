@@ -262,6 +262,17 @@ jobs:
                 "$newest contains its changes, too. For another release, change the version in .ci/release-trigger.sh." >&2
               exit 1
             fi
+            # Somebody can have taken the release back meanwhile. A repeated run still has the old commit and its plan.
+            version=${TAG#native-v}
+            requested=$(gh api -H "Accept: application/vnd.github.raw+json" \
+              "repos/$GH_REPO/contents/.ci/release-trigger.sh?ref=main")
+            # Reads the line as requestedVersion() in binaries/release-trigger.ts does.
+            asked=$(sed -nE '/^BINARIES_RELEASE_VERSION="[^"]*"[[:space:]]*(#.*)?$/{s/^[^"]*"([^"]*)".*/\1/p;q;}' <<< "$requested")
+            if [[ $asked != "$version" ]]; then
+              echo "main no longer asks for $version, so this run does not publish it. Nobody has to act if somebody took" \
+                "it back. If this run was to release the Node.js wrapper, too, start Release by hand from main for it." >&2
+              exit 1
+            fi
             gh release edit "$TAG" --draft=false
           fi
 
@@ -352,8 +363,24 @@ jobs:
       - name: "Publish: Node.js wrapper"
         if: needs.plan.outputs.wrapper != ''
         env:
+          GH_TOKEN: ${{ github.token }}
           FLAG: ${{ needs.plan.outputs.publish == 'true' && '--publish' || '' }}
-        run: node binaries/npm/publish.ts "$RUNNER_TEMP/npm-packages" @vegardit/portable-postgres $FLAG
+          VERSION: ${{ needs.plan.outputs.wrapper }}
+        run: |
+          if [[ -n $FLAG ]]; then
+            # Somebody can have taken the version back meanwhile. A repeated run still has the old commit and its plan.
+            requested=$(gh api -H "Accept: application/vnd.github.raw+json" \
+              "repos/$GITHUB_REPOSITORY/contents/.ci/release-trigger.sh?ref=main")
+            # Reads the line as requestedVersion() in binaries/release-trigger.ts does.
+            asked=$(sed -nE '/^NODE_WRAPPER_RELEASE_VERSION="[^"]*"[[:space:]]*(#.*)?$/{s/^[^"]*"([^"]*)".*/\1/p;q;}' <<< "$requested")
+            if [[ $asked != "$VERSION" ]]; then
+              echo "main no longer asks for $VERSION of the Node.js wrapper, so this run does not publish it. Nobody has to" \
+                "act if somebody took it back." >&2
+              # npm has it already if only the end of an earlier attempt failed. Then its release on GitHub still follows.
+              FLAG=--verify-only
+            fi
+          fi
+          node binaries/npm/publish.ts "$RUNNER_TEMP/npm-packages" @vegardit/portable-postgres $FLAG
 
   ###########################################################
   node-wrapper:

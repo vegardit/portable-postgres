@@ -22,6 +22,18 @@ import { sources } from "../binaries/sources/sources.ts";
 const read = (path: string) => readFile(join(root, path), "utf8");
 const captures = (text: string, pattern: RegExp) =>
   [...text.matchAll(pattern)].map(match => match[1]!);
+/** Runs the shell step of a workflow with the options that GitHub gives to Bash. */
+function runStep(script: string, env: Readonly<Record<string, string>>) {
+  // Git can launch Bash on Windows even when its bundled bash.exe is outside PATH.
+  const result = spawnSync("git", ["-c", "alias.run-step=!bash -eo pipefail -s", "run-step"], {
+    input: script,
+    env: { ...process.env, ...env },
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  if (result.error) throw result.error;
+  return result;
+}
 const sourceIds = Object.keys(extensionNames).sort();
 const names = [...Object.values(extensionNames), ...contribExtensions].sort();
 
@@ -109,7 +121,15 @@ it("the native SQL proofs create and count every extension", async () => {
 });
 
 it.each([
-  ...["build", "docs", "merge-source-updates", "release", "update-sources", "wrapper"]
+  ...[
+    "build",
+    "docs",
+    "merge-source-updates",
+    "release",
+    "rerun-lost-jobs",
+    "update-sources",
+    "wrapper",
+  ]
     .map(name => ".github/workflows/" + name + ".yml"),
   ".github/actions/setup-updater/action.yml",
 ])(
@@ -157,6 +177,52 @@ it("jobs that can publish on npm install no packages of others", async () => {
     .split(/^ {2}(?=[a-z-]+:\n)/m).filter(job => /^ {6}id-token: write\b/m.test(job));
   expect(jobs.map(job => job.split(":")[0])).toEqual(["release", "npm"]);
   for (const job of jobs) expect(job).not.toMatch(/pnpm|setup-updater|npm (?:ci|install)\b/);
+});
+
+it.each<["release" | "npm", string, string | undefined, Record<string, string>, number, string]>([
+  ["release", "wants the version", "18.7-r2", { DRAFT: "true" }, 0, "published"],
+  ["release", "has taken it back", "18.7-r1", { DRAFT: "true" }, 1, ""],
+  ["release", "cannot be read", undefined, { DRAFT: "true" }, 1, ""],
+  ["release", "wants a later one, and this one is public", "18.7-r3", { DRAFT: "false" }, 0, ""],
+  ["npm", "wants the version", "0.2.0", { FLAG: "--publish" }, 0, "publish.ts --publish"],
+  // With --verify-only, publish.ts fails if npm does not have the wrapper yet.
+  ["npm", "has taken it back", "0.1.0", { FLAG: "--publish" }, 0, "publish.ts --verify-only"],
+  ["npm", "cannot be read", undefined, { FLAG: "--publish" }, 1, ""],
+  ["npm", "cannot be read, but it is a dry run", undefined, { FLAG: "" }, 0, "publish.ts"],
+])("the job %s asks main first, which %s", async (name, _, version, env, code, output) => {
+  const [line, publish] = name === "release"
+    ? ["BINARIES_RELEASE_VERSION", "gh release edit"]
+    : ["NODE_WRAPPER_RELEASE_VERSION", "@vegardit/portable-postgres $FLAG"];
+  const workflow = (await read(".github/workflows/release.yml")).replaceAll("\r\n", "\n");
+  const step = workflow.split(/^ {2}(?=[a-z-]+:\n)/m).find(job => job.startsWith(name + ":\n"))!
+    .split(/^ {6}- /m).find(text => text.includes(publish))!;
+  const script = /^ {8}run: \|\n((?: {10}[^\n]*\n|\n)+)/m.exec(step)![1]!;
+  const trigger = await read(".ci/release-trigger.sh");
+  // Any other request fails, so the step must read exactly this file, from main.
+  const standIns = `gh() {
+    case "$*" in
+      "release view $TAG "*) echo "$DRAFT" ;;
+      *" repos/o/r/contents/.ci/release-trigger.sh?ref=main") [[ -n $ON_MAIN ]] && echo "$ON_MAIN" ;;
+      *" repos/o/r/releases?per_page=100 "*) echo native-v18.7-r1 ;;
+      "release edit $TAG --draft=false") echo published ;;
+      *) echo "Unexpected gh $*" >&2; return 1 ;;
+    esac
+  }
+  node() { echo "$(basename "$1") $4"; }
+  `;
+  const result = runStep(standIns + script, {
+    GH_REPO: "o/r",
+    GITHUB_REPOSITORY: "o/r",
+    RUNNER_TEMP: "temp",
+    TAG: "native-v18.7-r2",
+    VERSION: "0.2.0",
+    ON_MAIN: version === undefined
+      ? ""
+      : trigger.replace(new RegExp(`^${line}="[^"]*"`, "m"), `${line}="${version}"`),
+    ...env,
+  });
+  expect(result.stdout.trim(), result.stderr).toBe(output);
+  expect(result.status, result.stderr).toBe(code);
 });
 
 it("no workflow takes a failed request for an answer", async () => {
@@ -276,24 +342,15 @@ it("readiness requires the repository checks and the comparison of every selecte
     ["success", "false", "success", "skipped", "skipped", "true", "skipped", 1],
   ] as const;
   for (const [scope, native, docs, build, compareResult, selected, wrapper, expected] of cases) {
-    // Git can launch Bash on Windows even when its bundled bash.exe is outside PATH.
-    const result = spawnSync("git", ["-c", "alias.check-readiness=!bash -e -s", "check-readiness"],
-      {
-        input: script!,
-        env: {
-          ...process.env,
-          SCOPE: scope,
-          NATIVE: native,
-          DOCS: docs,
-          BUILD: build,
-          COMPARE: compareResult,
-          WRAPPER_SELECTED: selected,
-          WRAPPER: wrapper,
-        },
-        encoding: "utf8",
-        windowsHide: true,
-      });
-    if (result.error) throw result.error;
+    const result = runStep(script!, {
+      SCOPE: scope,
+      NATIVE: native,
+      DOCS: docs,
+      BUILD: build,
+      COMPARE: compareResult,
+      WRAPPER_SELECTED: selected,
+      WRAPPER: wrapper,
+    });
     expect(result.status,
       `scope=${scope} native=${native} docs=${docs} build=${build} compare=${compareResult} `
         + `wrapper=${selected}/${wrapper}\n${result.stdout}${result.stderr}`)

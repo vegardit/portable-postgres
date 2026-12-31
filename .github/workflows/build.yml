@@ -570,6 +570,7 @@ jobs:
           fi
           echo "This job only sums up the other jobs of this run. There is nothing to fix here."
           echo "Open the jobs that failed. Their logs say what went wrong and, for a license review, who has to act."
+          echo "A cancelled job without a log got no runner from GitHub. It is repeated automatically, unless another job failed, too."
           echo "Results: scope=$SCOPE native=$NATIVE docs=$DOCS build=$BUILD compare=$COMPARE" \
             "wrapper=$WRAPPER_SELECTED/$WRAPPER"
           exit 1

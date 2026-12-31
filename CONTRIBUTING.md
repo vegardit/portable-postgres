@@ -219,6 +219,7 @@ If you change the PostgreSQL version yourself, set it back to 1 in the same chan
 
 When you change the native distribution, the [Build workflow](.github/workflows/build.yml) builds and tests all six targets.
 If a job fails, open its summary to see which check needs attention.
+A cancelled job without a log got no runner from GitHub, which is common for macOS. It is repeated automatically.
 If release validation failed because a review is incomplete, CI has already uploaded the draft you need to
 [update the evidence on your pull request](#updating-license-and-host-evidence-in-your-pr).
 
