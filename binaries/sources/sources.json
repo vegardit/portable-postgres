@@ -161,9 +161,9 @@
   },
   {
     "id": "timescaledb",
-    "version": "2.32.2",
-    "url": "https://codeload.github.com/timescale/timescaledb/tar.gz/refs/tags/2.32.2",
-    "sha256": "b103fd7fca14641f4aae1aa26b65497c78c56e1167f769b4d82e73137cc9cb52",
+    "version": "2.32.3",
+    "url": "https://codeload.github.com/timescale/timescaledb/tar.gz/refs/tags/2.32.3",
+    "sha256": "9d76587f2968165ba5971dca5d622bb318dbea98daf765afb18787f82cbea1f5",
     "upstream": {
       "type": "github",
       "repository": "timescale/timescaledb",
@@ -177,9 +177,9 @@
   },
   {
     "id": "pg_textsearch",
-    "version": "1.6.1",
-    "url": "https://codeload.github.com/timescale/pg_textsearch/tar.gz/refs/tags/v1.6.1",
-    "sha256": "ab8d12cf67ae5b838deed415b2e3a1fd2fae8e627d2ef4dcdf43d6be3f5445b3",
+    "version": "1.7.0",
+    "url": "https://codeload.github.com/timescale/pg_textsearch/tar.gz/refs/tags/v1.7.0",
+    "sha256": "bf29d2ae14c0ae44f06ecac0bec03c707fda4e601cde2e295d3426d0ceee7afb",
     "upstream": {
       "type": "github",
       "repository": "timescale/pg_textsearch",
@@ -206,9 +206,9 @@
   },
   {
     "id": "plpgsql_check",
-    "version": "2.12.1",
-    "url": "https://codeload.github.com/okbob/plpgsql_check/tar.gz/refs/tags/v2.12.1",
-    "sha256": "da676f4d95bb1ce6e18e82256337b36e58e130fa10a37dfe5343dbd33c5ba430",
+    "version": "2.12.2",
+    "url": "https://codeload.github.com/okbob/plpgsql_check/tar.gz/refs/tags/v2.12.2",
+    "sha256": "29c3777f94f3dfbf3559cb9ae7aba5a78d729bd26043f4cceaad01f329dc799f",
     "upstream": {
       "type": "github",
       "repository": "okbob/plpgsql_check",
@@ -279,9 +279,9 @@
   },
   {
     "id": "lz4",
-    "version": "1.11.1",
-    "url": "https://github.com/lz4/lz4/releases/download/v1.11.1/lz4-1.11.1.tar.gz",
-    "sha256": "683fed08a844ad012196381e40badf80c0bbe4962959761416d41c9e67d77ec7",
+    "version": "1.12.0",
+    "url": "https://github.com/lz4/lz4/releases/download/v1.12.0/lz4-1.12.0.tar.gz",
+    "sha256": "90da509d3f0e5d4c6457ab1046a32c986a8e0785ab899086df1cffbcc2220954",
     "upstream": {
       "type": "github",
       "repository": "lz4/lz4",
